@@ -73,6 +73,16 @@ class Renderer {
     ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1; ctx.filter = 'none';
     ctx.clearRect(0, 0, cw, ch);
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    // ---------- 自分の動画・写真: the user's clips carry the whole frame (key / transparent output keeps the lettering only) ----------
+    if (J.footageOn && !opt.transparent && !opt.glyphLog && J.footageOn(plan)) {
+      ctx.restore();
+      J.drawFootage(ctx, plan, t);
+      ctx.save();
+      if (plan.puppet && J.puppetArt && !opt.noPuppet) J.drawPuppet(ctx, plan, tq, scale);
+      ctx.restore();
+      if (!opt.noPost && plan.fadeOut && plan.fadeOut.video > 0) this.fadeFinish(ctx, plan, t, null, opt);
+      return;
+    }
     // ---------- background ----------
     const key = plan.keyBg && J.KEY_BG && J.KEY_BG[plan.keyBg] ? plan.keyBg : null;   // 合成用: white-on-black, finished in keyFinish()
     if (key && !opt.transparent) { ctx.fillStyle = '#000000'; ctx.fillRect(0, 0, W, H); }

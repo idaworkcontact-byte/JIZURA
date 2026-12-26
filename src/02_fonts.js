@@ -106,6 +106,7 @@ J.fontsOfPlan = (plan) => {
     if (typeof v === 'string' && J.FONTS[v]) set.add(v);
     else if (Array.isArray(v)) v.forEach(x => { if (typeof x === 'string' && J.FONTS[x]) set.add(x); });
   }
+  if (J.footageFonts) J.footageFonts(plan).forEach(k => set.add(k));
   const out = [...set].filter(k => J.FONTS[k]);
   if ((plan.cuts || []).some(c => c.weightGrow)) out.push('@var');     // 太さ: the variable Noto Sans / Serif JP
   return out;
