@@ -198,6 +198,10 @@ BODY = {
 
 UI = {
     # 紙人形（ペープサート）
+    'きれいに切り抜く（時間がかかります）': 'Careful cut-out (slower)',
+    '手足や輪郭まで、ていねいに切り抜きます。初めて使うときは約90MBを読み込みます': 'Cuts out limbs and edges more precisely. The first use downloads about 90 MB',
+    '「きれいに切り抜く」を使えなかったので、ふつうの切り抜きにします': 'The careful cut-out could not be used, so the usual one is used instead',
+    '次に動画を選んだときから変わります': 'This applies from the next video you choose',
     '動画のここから（秒）': 'Use the video from (s)',
     '動画のここまで（秒）': 'Use the video until (s)',
     '動かす画像・動画を選ぶ': 'Choose a picture or video',

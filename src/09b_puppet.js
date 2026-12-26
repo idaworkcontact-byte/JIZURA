@@ -10,12 +10,12 @@ const mk = (w, h) => { const c = document.createElement('canvas'); c.width = Mat
 
 J.PUPPET_MOTIONS = ['auto', 'sway', 'hop', 'flip', 'walk', 'bow', 'still'];
 J.PUPPET_POS = ['left', 'center', 'right', 'alt'];
-J.defaultPuppet = () => ({ on: true, motion: 'auto', pos: 'right', show: 'always', layer: 'front', size: 0.7, amount: 1, cut: true, outline: true, stick: true, from: 0, to: 0 });
+J.defaultPuppet = () => ({ on: true, motion: 'auto', pos: 'right', show: 'always', layer: 'front', size: 0.7, amount: 1, cut: true, fine: true, outline: true, stick: true, from: 0, to: 0 });
 /* project files are untrusted: only known values, numbers inside their range */
 J.cleanPuppet = p => {
   const o = J.defaultPuppet(); if (!p || typeof p !== 'object') return o;
   const num = (v, a, b, d) => (v != null && Number.isFinite(+v) ? J.clamp(+v, a, b) : d);
-  for (const k of ['on', 'cut', 'outline', 'stick']) if (typeof p[k] === 'boolean') o[k] = p[k];
+  for (const k of ['on', 'cut', 'fine', 'outline', 'stick']) if (typeof p[k] === 'boolean') o[k] = p[k];
   if (J.PUPPET_MOTIONS.includes(p.motion)) o.motion = p.motion;
   if (J.PUPPET_POS.includes(p.pos)) o.pos = p.pos;
   if (p.show === 'line') o.show = 'line';

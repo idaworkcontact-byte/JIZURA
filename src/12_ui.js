@@ -362,6 +362,7 @@ function buildPuppetUI() {
       + `<div class="fields">${sel('motion', '人形の動き')}${sel('pos', '立つ位置')}${sel('show', '出し方')}${sel('layer', '文字との重なり')}${rng('size', '人形の大きさ', 20, 100)}${rng('amount', '人形の動きの強さ', 20, 160)}</div>`
       + `<div class="fields pup-clip" hidden>${sec('from', '動画のここから（秒）')}${sec('to', '動画のここまで（秒）')}</div>`
       + chk('cut', '背景を自動で消す', '1色の背景はそのまま消し、物が写った写真は人だけを切り抜きます。動画はいつも人だけを切り抜きます')
+      + `<div class="pup-fine" hidden>${chk('fine', 'きれいに切り抜く（時間がかかります）', '手足や輪郭まで、ていねいに切り抜きます。初めて使うときは約90MBを読み込みます')}</div>`
       + chk('outline', '紙の白いふちを付ける') + chk('stick', '棒を付ける')
       + `</div><p class="note">人・動物・物など、どんな画像でも紙人形のように動かします。動画は最初の20秒から人だけを切り抜きます（音は使いません）。初めて切り抜くときは約26MBを読み込みます。画像も動画もこのブラウザの中だけで使われます。</p>`;
   });
@@ -389,6 +390,13 @@ function puppetBusy(k, text) {
   document.querySelectorAll('.pup-busy').forEach(el => { el.hidden = k == null; if (k != null) { el.querySelector('i').style.width = Math.round(k * 100) + '%'; el.querySelector('span').textContent = text; } });
 }
 const matteFailed = e => (e && e.code === 'model' ? '切り抜きの準備ができませんでした。公開ページ（https で始まる URL）で開いているか、通信できるかを確かめてください' : null);
+/* the careful cut-out, when it is wanted and this device can do it; null: use the usual one */
+let pupFineOK = false;
+async function fineMatte() {
+  if (!pupFineOK || !J.cleanPuppet(S.project.puppet).fine) return null;
+  try { return await J.loadFineMatte(); } catch (e) { console.warn('fine matte', e); pupFineOK = false; showFine(); toast('「きれいに切り抜く」を使えなかったので、ふつうの切り抜きにします'); return null; }
+}
+const showFine = () => document.querySelectorAll('.pup-fine').forEach(el => { el.hidden = !pupFineOK; });
 /* a photo whose background is not plain: find the people in it. → true when it was cut out */
 async function cutPuppetPhoto(side, my) {
   const f = PUP[side]; if (!f || !f.img || f.cut) return false;
@@ -398,7 +406,7 @@ async function cutPuppetPhoto(side, my) {
   try {
     const k = Math.min(1, 2000 / Math.max(f.w, f.h)), c = document.createElement('canvas'); c.width = Math.round(f.w * k); c.height = Math.round(f.h * k);
     c.getContext('2d').drawImage(f.img, 0, 0, c.width, c.height);
-    const r = await J.cutPeople(c); cut = r && r.canvas;
+    const r = await J.cutPeople(c, null, await fineMatte()); cut = r && r.canvas;
   } catch (e) { why = matteFailed(e) || '切り抜きに失敗したので、四角い紙のまま動かします'; }
   if (my !== PUP.seq[side]) return false;
   puppetBusy(null);
@@ -414,7 +422,8 @@ async function loadPuppetVideo(f) {
   const my = ++PUP.seq.front; pause();
   try {
     puppetBusy(0, '切り抜きの準備中…');
-    const clip = await J.cutVideo(f, { small: S.mode === 'mobile', stop: () => my !== PUP.seq.front, onProgress: k => { if (my === PUP.seq.front) puppetBusy(k, k ? `人を切り抜いています… ${Math.round(k * 100)}%` : '切り抜きの準備中…'); } });
+    const R = await fineMatte(); if (my !== PUP.seq.front) return;
+    const clip = await J.cutVideo(f, { R, small: S.mode === 'mobile', stop: () => my !== PUP.seq.front, onProgress: k => { if (my === PUP.seq.front) puppetBusy(k, k ? `人を切り抜いています… ${Math.round(k * 100)}%` : '切り抜きの準備中…'); } });
     if (my !== PUP.seq.front) return;
     puppetBusy(null);
     if (!clip) { toast('この動画から人を見つけられませんでした'); return; }
@@ -430,6 +439,10 @@ function setPuppet(k, v) {
   S.project.puppet = J.cleanPuppet(Object.assign({}, S.project.puppet, { [k]: v }));
   if (['cut', 'outline', 'from', 'to'].includes(k)) buildPuppetArt();
   if (k === 'cut' && v) for (const side of ['front', 'back']) if (needsPeople(PUP[side])) { const my = ++PUP.seq[side]; cutPuppetPhoto(side, my).then(ok => { if (ok) keepPuppet(side, PUP[side]); }); }
+  if (k === 'fine') {                                      // a photo is cut out again; a video would take too long to redo unasked
+    if (PUP.front && PUP.front.clip) toast('次に動画を選んだときから変わります');
+    for (const side of ['front', 'back']) if (PUP[side] && PUP[side].cut) { const my = ++PUP.seq[side], was = PUP[side].cut; PUP[side].cut = null; cutPuppetPhoto(side, my).then(ok => { if (ok) keepPuppet(side, PUP[side]); else if (PUP[side] && !PUP[side].cut) { PUP[side].cut = was; buildPuppetArt(); } }); }
+  }
   S.plan.puppet = S.project.puppet.on ? S.project.puppet : null;           // nothing else in the plan depends on it
   syncPuppet(); S.need = true; autosave();
 }
@@ -470,6 +483,7 @@ async function restorePuppet() {
 }
 function bindPuppet() {
   buildPuppetUI(); syncPuppet();
+  J.canCutFine().then(ok => { pupFineOK = ok; showFine(); });
   document.querySelectorAll('[data-pup-file]').forEach(el => el.addEventListener('change', () => { const f = el.files && el.files[0]; loadPuppetFile(el.dataset.pupFile, f); el.value = ''; }));
   document.querySelectorAll('[data-pup-stop]').forEach(el => el.addEventListener('click', () => { PUP.seq.front++; PUP.seq.back++; puppetBusy(null); toast('切り抜きを中止しました'); }));
   document.querySelectorAll('[data-pup-clear]').forEach(el => el.addEventListener('click', () => { if (!S.exporting) clearPuppet(el.dataset.pupClear); }));

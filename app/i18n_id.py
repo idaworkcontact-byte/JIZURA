@@ -232,6 +232,10 @@ BODY = {
 
 UI = {
     # 紙人形（ペープサート）
+    'きれいに切り抜く（時間がかかります）': 'Potong lebih rapi (lebih lama)',
+    '手足や輪郭まで、ていねいに切り抜きます。初めて使うときは約90MBを読み込みます': 'Tangan, kaki, dan tepi dipotong lebih teliti. Penggunaan pertama memuat sekitar 90 MB',
+    '「きれいに切り抜く」を使えなかったので、ふつうの切り抜きにします': 'Potongan rapi tidak bisa dipakai, jadi dipakai potongan biasa',
+    '次に動画を選んだときから変わります': 'Berlaku mulai video berikutnya yang dipilih',
     '動画のここから（秒）': 'Video dari (dtk)',
     '動画のここまで（秒）': 'Video sampai (dtk)',
     '動かす画像・動画を選ぶ': 'Pilih gambar atau video',

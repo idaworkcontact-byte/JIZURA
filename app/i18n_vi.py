@@ -290,6 +290,10 @@ BODY = {
 
 UI = {
     # 紙人形（ペープサート）
+    'きれいに切り抜く（時間がかかります）': 'Tách nền kỹ (lâu hơn)',
+    '手足や輪郭まで、ていねいに切り抜きます。初めて使うときは約90MBを読み込みます': 'Tách kỹ cả tay chân và đường viền. Lần đầu dùng sẽ tải khoảng 90 MB',
+    '「きれいに切り抜く」を使えなかったので、ふつうの切り抜きにします': 'Không dùng được chế độ tách kỹ nên chuyển sang cách thường',
+    '次に動画を選んだときから変わります': 'Áp dụng từ lần chọn video tiếp theo',
     '動画のここから（秒）': 'Video từ (giây)',
     '動画のここまで（秒）': 'Video đến (giây)',
     '動かす画像・動画を選ぶ': 'Chọn hình ảnh hoặc video',
