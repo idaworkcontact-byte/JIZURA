@@ -158,6 +158,15 @@ J.resolveStyle = (project) => {
   const ov = project.colors || {};
   // base colours (background / text) replace the main scheme only
   if (ov.enabled) st.schemes[0] = Object.assign({}, st.schemes[0], pickDefined(ov, ['bg', 'fg', 'sub']));
+  // 参考動画の配色: the scenes of the reference (bg / fg, bg2 / fg2 …) are all the schemes there are
+  if (ov.enabled && ov.ref && ov.bg && ov.fg) {
+    const base = st.schemes[0], tex = st.schemes.some(s => s.paper);
+    st.schemes = ['', '2', '3', '4'].filter(n => ov['bg' + n] && ov['fg' + n]).map(n => {
+      const bg = ov['bg' + n], fg = ov['fg' + n], o = Object.assign({}, base, { bg, fg, sub: n ? J.mix(fg, bg, 0.32) : ov.sub || J.mix(fg, bg, 0.32), accent2: J.fitContrast(ov.ghostB || fg, bg, 2.4), accent: J.fitContrast(ov.accent || fg, bg, 2.4), ink: fg, dim: J.mix(bg, fg, 0.1) });
+      delete o.swap; delete o.grad; if (tex) o.paper = true;
+      return o;
+    });
+  }
   // accent + chromatic ghost colours apply to every scheme; accent is re-lit per background for contrast
   if (ov.accentOn) {
     st.schemes = st.schemes.map(s => {

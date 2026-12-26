@@ -135,6 +135,7 @@ function mergeProject(p) {
   for (const [g, on] of Object.entries((p && p.locks && p.locks.tech) || {})) if (on === true && /^[\w-]+$/.test(g)) o.locks.tech[g] = true;
   for (const [k, on] of Object.entries((p && p.locks && p.locks.params) || {})) if (on === true && /^[\w-]+$/.test(k)) o.locks.params[k] = true;
   delete o.appVersion;
+  o.footage = p && p.footage ? J.cleanFootage(p.footage) : null;
   o.puppet = p && p.puppet ? J.cleanPuppet(p.puppet) : null;
   // project files are untrusted: colours must be colours, font keys plain keys (they end up in the page's HTML / CSS)
   o.colors = { enabled: !!(p && p.colors && p.colors.enabled) };
@@ -544,6 +545,162 @@ function bindPuppet() {
   document.querySelectorAll('[data-pup]').forEach(el => el.addEventListener(el.type === 'range' ? 'input' : 'change', () => setPuppet(el.dataset.pup, el.type === 'checkbox' ? el.checked : el.type === 'range' ? +el.value / 100 : el.type === 'number' ? parseFloat(el.value) || 0 : el.value)));
 }
 
+/* ---------------- 自分の動画・写真を使う: the user's clips under, inside and between the words (src/09d_footage.js) ---------------- */
+const FT_OPT = {
+  mode: [['auto', 'おまかせ（場面ごとに変わる）'], ['fill', '文字の中に映像'], ['split', '画面を3分割'], ['title', '映像の上に大きな題字'], ['caption', '映像の下に小さな歌詞']],
+  move: [['auto', 'おまかせ・参考動画どおり'], ['still', '動かさない'], ['in', 'ゆっくり寄る'], ['out', 'ゆっくり引く'], ['pan', '横に流す']],
+  trans: [['auto', 'おまかせ・参考動画どおり'], ['cut', 'ぱっと切り替える'], ['flash', '白く光る'], ['tiles', '破片で入れ替わる'], ['leak', '赤い光が差す'], ['dissolve', '溶けるように重なる'], ['slide', '横に押し出す']],
+  grade: [['cinema', '映画のような色'], ['none', 'そのまま'], ['mono', '白黒']],
+};
+let footageBusy = false;
+function buildFootageUI() {
+  const sel = (k, label) => `<label class="field">${label}<select data-ft="${k}">${FT_OPT[k].map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select></label>`;
+  document.querySelectorAll('.ft-host').forEach(h => {
+    h.innerHTML = `<h3>自分の動画・写真を使う</h3><div class="row"><label class="file small">動画・写真を選ぶ<input type="file" accept="video/*,image/*" multiple class="ft-file"></label><span class="ft-count muted mono"></span></div><div class="ft-list"></div>`
+      + `<div class="ft-opts" hidden><label class="check"><input type="checkbox" data-ft="on"><span>動画・写真を使って編集する</span></label>`
+      + `<div class="fields">${sel('mode', '見せ方')}${sel('move', '素材の動かし方')}${sel('trans', '素材のつなぎ方')}${sel('grade', '素材の色味')}</div></div>`
+      + `<p class="note">12個まで選べます。「参考動画に寄せる」で読み取った見せ方・動かし方・つなぎ方の順番が、ここで選んだ素材に使われます。素材の音は入りません。素材はこのブラウザの中だけで使われます。</p>`;
+  });
+}
+function syncFootageUI() {
+  const F = J.cleanFootage(S.project.footage), C = J.footage.clips;
+  document.querySelectorAll('.ft-opts').forEach(el => { el.hidden = !C.length; });
+  document.querySelectorAll('.ft-count').forEach(el => { el.textContent = C.length ? `${C.length} / ${J.FOOTAGE_MAX}` : ''; });
+  document.querySelectorAll('.ft-file').forEach(el => { el.disabled = footageBusy; });
+  document.querySelectorAll('[data-ft]').forEach(el => { const v = F[el.dataset.ft]; if (el.type === 'checkbox') el.checked = v; else el.value = v; });
+  document.querySelectorAll('.ft-list').forEach(el => {
+    el.textContent = '';
+    C.forEach((c, i) => {
+      const b = document.createElement('button'), k = document.createElement('canvas'), x = k.getContext('2d'), f = Math.max(96 / c.poster.width, 64 / c.poster.height);
+      k.width = 96; k.height = 64; x.drawImage(c.poster, (96 - c.poster.width * f) / 2, (64 - c.poster.height * f) / 2, c.poster.width * f, c.poster.height * f);
+      b.type = 'button'; b.title = c.name; b.setAttribute('aria-label', '素材を外す'); b.append(k); b.insertAdjacentHTML('beforeend', '<i aria-hidden="true">✕</i>');
+      b.addEventListener('click', () => removeFootage(i)); el.append(b);
+    });
+  });
+}
+function applyFootage() {
+  S.plan.footage = S.project.footage && S.project.footage.on ? S.project.footage : null;      // nothing else in the plan depends on it
+  ensureFonts(); syncFootageUI(); S.need = true;
+}
+function setFootage(k, v) { S.project.footage = J.cleanFootage(Object.assign({}, S.project.footage, { [k]: v })); applyFootage(); autosave(); }
+async function addFootage(files, restored) {
+  if (S.exporting || S.tap || footageBusy) return;
+  const C = J.footage.clips, list = [...files], room = J.FOOTAGE_MAX - C.length; let bad = 0, lost = false, added = 0;
+  footageBusy = true; syncFootageUI();
+  for (const f of list.slice(0, room)) {
+    const id = restored ? f.id : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    try { C.push(await J.openFootage(restored ? f.file : f, id)); added++; } catch (e) { bad++; continue; }
+    if (!restored && !(await J.saveFootageFile(id, f))) lost = true;
+  }
+  footageBusy = false;
+  if (!restored) {
+    await J.saveFootageList(C.map(c => c.id));
+    if (added) S.project.footage = J.cleanFootage(Object.assign({}, S.project.footage, { on: true }));
+    if (added && RV.prof && RV.take.motion && !S.project.footage.board) S.project.footage = J.refFootage(RV.prof, S.project.footage) || S.project.footage;
+    toast(bad ? `${bad} 個の素材は読み込めませんでした。動画は MP4（H.264）、写真は JPG か PNG で試してください` : list.length > room ? '素材は12個までです' : lost ? '素材を入れました（このブラウザには保存できないので、次に開いたときは選び直してください）' : '素材を入れました');
+    if (added) autosave();
+  }
+  applyFootage();
+}
+function removeFootage(i) {
+  if (S.exporting || footageBusy) return;
+  const [c] = J.footage.clips.splice(i, 1); if (!c) return;
+  J.closeFootage(c); J.forgetFootageFile(c.id); J.saveFootageList(J.footage.clips.map(x => x.id)); applyFootage();
+}
+function clearFootage() { while (J.footage.clips.length) { const c = J.footage.clips.pop(); J.closeFootage(c); J.forgetFootageFile(c.id); } J.saveFootageList([]); syncFootageUI(); }
+async function restoreFootage() {
+  if (!S.project.footage || J.footage.clips.length || footageBusy) return;
+  const got = []; for (const id of await J.loadFootageList()) { const file = await J.loadFootageFile(id); if (file) got.push({ id, file }); }
+  if (got.length) await addFootage(got, true);
+}
+function bindFootage() {
+  buildFootageUI(); syncFootageUI();
+  J.footage.onFrame = () => { if (!S.playing && !S.exporting) S.need = true; };
+  document.querySelectorAll('.ft-file').forEach(el => el.addEventListener('change', () => { const f = [...(el.files || [])]; el.value = ''; if (f.length) addFootage(f); }));
+  document.querySelectorAll('[data-ft]').forEach(el => el.addEventListener('change', () => setFootage(el.dataset.ft, el.type === 'checkbox' ? el.checked : el.value)));
+}
+
+/* ---------------- 参考動画に寄せる: read a video's editing style and set the project up like it (src/08c, 08e) ---------------- */
+const RV = { name: '', prof: null, job: null, take: Object.assign({}, J.REF_TAKE) }, RV_KEY = 'jizura.reference';
+function buildReferenceUI() {
+  const chk = (k, label) => `<label class="check"><input type="checkbox" data-rv="${k}"><span>${label}</span></label>`;
+  document.querySelectorAll('.rv-host').forEach(h => {
+    h.innerHTML = `<h3>参考動画に寄せる</h3><div class="row rv-pick"><label class="file small">参考動画を選ぶ<input type="file" accept="video/*" class="rv-file"></label><span class="rv-name muted mono"></span><button type="button" class="ghost small rv-clear" aria-label="参考動画の読み取り結果を消す">✕</button></div>`
+      + `<div class="rv-run" hidden><div class="progress"><i class="rv-bar"></i></div><div class="row rv-state"><span class="rv-pct muted mono"></span><button type="button" class="ghost small rv-stop">読み取りをやめる</button></div></div>`
+      + `<div class="rv-done" hidden><div class="now rv-found"></div><div class="rv-take">${chk('colour', '色を寄せる')}${chk('letters', '文字の置き方と書体を寄せる')}${chk('motion', '動きと仕上げを寄せる')}${chk('tempo', '切り替えの速さを寄せる')}</div>`
+      + `<button type="button" class="primary rv-go">この動画に寄せて作り直す</button></div>`
+      + `<p class="note">手持ちの動画ファイルから、色・文字の置き方・動き・切り替えの速さ・素材の動かし方を読み取り、字面にある部品で近い見た目にします。まったく同じ動画にはなりません。動画はこのブラウザの中だけで使われます。</p>`;
+  });
+}
+function referenceFound(p) {
+  const row = (k, v) => `<div class="now-row"><span class="k">${k}</span><span class="v">${v}</span></div>`, F = J.refFx(p), face = J.refFace(p);
+  const cols = [...new Set(p.scenes.flatMap(s => [s.bg, s.fg, s.accent]).filter(Boolean))].slice(0, 7);
+  const level = v => (v < 0.34 ? '控えめ' : v < 0.67 ? 'ふつう' : '強め');
+  const size = p.places.length ? p.places.map(v => v[5]).sort((a, b) => a - b)[p.places.length >> 1] : null;
+  return (p.crop ? row('見た範囲', '画面録画の中の動画部分だけ') : '') + row('見つけた色', `<span class="swatches">${swatchHTML(cols)}</span>`)
+    + row('切り替え', `約 ${p.shot.toFixed(1)} 秒ごと`)
+    + row('文字の形', face ? (/^mincho/.test(face) ? '明朝系' : 'ゴシック系') : '読み取れませんでした')
+    + row('文字の大きさ', size == null ? '読み取れませんでした' : size < 0.1 ? '小さめ' : size < 0.22 ? '中くらい' : '大きめ')
+    + row('動き', level(F.motion)) + row('色ズレ', level(F.chroma)) + row('ざらつき', level(F.texture)) + (J.refFootage(p) ? row('素材の見せ方', footageFound(p.board)) : '');
+}
+/* 'おもな' scenes, ways in and camera moves of the footage, most frequent first */
+function footageFound(b) {
+  const top = (list, n) => { const m = new Map(); list.forEach(k => m.set(k, (m.get(k) || 0) + 1)); return [...m].sort((x, y) => y[1] - x[1]).slice(0, n).map(x => x[0]); };
+  const name = (k, v) => FT_OPT[k].find(o => o[0] === v)[1], full = b.filter(e => e.m === 'full');
+  const move = e => (Math.abs(e.z) > 0.015 ? (e.z > 0 ? 'in' : 'out') : Math.hypot(e.x, e.y) > 0.015 ? 'pan' : 'still');
+  return [...top(b.map(e => e.m).filter(m => m !== 'full'), 2).map(v => name('mode', v)), ...top(full.map(e => e.t).filter(t => t !== 'cut'), 4).map(v => name('trans', v)), ...top(full.map(move).filter(m => m !== 'still'), 2).map(v => name('move', v))].map(v => `<span>${v}</span>`).join('・') || 'ぱっと切り替える';
+}
+function syncReference() {
+  const all = (q, f) => document.querySelectorAll('.rv-host ' + q).forEach(f), busy = !!RV.job;
+  all('.rv-name', el => { el.textContent = RV.name; el.title = RV.name; });
+  all('.rv-clear', el => { el.hidden = busy || !RV.prof; });
+  all('.rv-run', el => { el.hidden = !busy; });
+  all('.rv-done', el => { el.hidden = busy || !RV.prof; });
+  all('.rv-file', el => { el.disabled = busy; });
+  all('.rv-found', el => { el.innerHTML = RV.prof ? referenceFound(RV.prof) : ''; });
+  all('[data-rv]', el => { el.checked = !!RV.take[el.dataset.rv]; });
+  all('.rv-go', el => { el.disabled = !Object.values(RV.take).some(Boolean); });
+}
+async function loadReference(f) {
+  if (!f || S.exporting || S.tap || RV.job) return;
+  pause();
+  const job = RV.job = new AbortController(), was = RV.name; RV.name = f.name || '';
+  const show = p => document.querySelectorAll('.rv-host').forEach(h => { h.querySelector('.rv-bar').style.width = (p * 100).toFixed(1) + '%'; h.querySelector('.rv-pct').textContent = Math.round(p * 100) + '%'; });
+  show(0); syncReference();
+  let prof = null, err = null;
+  try { prof = await J.scanReference(f, { onProgress: show, signal: job.signal }); } catch (e) { err = e; }
+  RV.job = null;
+  if (!prof) {
+    RV.name = was; syncReference();
+    const why = err && err.ref;
+    toast(why === J.REF_ERR.stop ? '読み取りをやめました' : why === J.REF_ERR.short ? '動画が短すぎます。1.5秒以上の動画で試してください' : 'この動画は読み込めませんでした。MP4（H.264）で試してください');
+    return;
+  }
+  RV.prof = prof; saveReference(); syncReference(); followReference();
+}
+function followReference() {
+  if (!RV.prof || S.exporting || S.tap) return;
+  const keepE = lockedEnabled(), keepP = lockedParams(), r = J.followReference(S.project, RV.prof, { take: RV.take, audio: audioLike() });
+  if (!r) return;
+  remember();
+  Object.assign(S.project, r);
+  restoreEnabled(keepE); restoreParams(keepP);
+  fontKey = ''; syncUI(); replan(); commit();
+  toast('参考動画に寄せました（◀ で前の案に戻せます）', r.colors ? [r.colors.bg, r.colors.fg, r.colors.accent] : null);
+  restartPreview();
+}
+function saveReference() { try { if (RV.prof) localStorage.setItem(RV_KEY, JSON.stringify({ name: RV.name, prof: RV.prof, take: RV.take })); else localStorage.removeItem(RV_KEY); } catch (e) {} }
+function bindReference() {
+  try { const o = JSON.parse(localStorage.getItem(RV_KEY) || 'null'); if (o && (RV.prof = J.cleanReference(o.prof))) { RV.name = String(o.name || '').slice(0, 200); for (const k of Object.keys(RV.take)) if (o.take && o.take[k] === false) RV.take[k] = false; } } catch (e) {}
+  buildReferenceUI(); syncReference();
+  const all = (q, ev, f) => document.querySelectorAll('.rv-host ' + q).forEach(el => el.addEventListener(ev, () => f(el)));
+  all('.rv-file', 'change', el => { const f = el.files && el.files[0]; el.value = ''; loadReference(f); });
+  all('.rv-stop', 'click', () => { if (RV.job) RV.job.abort(); });
+  all('.rv-clear', 'click', () => { RV.prof = null; RV.name = ''; saveReference(); syncReference(); });
+  all('[data-rv]', 'change', el => { RV.take[el.dataset.rv] = el.checked; saveReference(); syncReference(); });
+  all('.rv-go', 'click', followReference);
+}
+
 // preview only: dotted outline of the centre that 中央を空ける keeps free (never in exports)
 function drawCenterGuide(ctx, k) {
   const P = S.plan, z = P.zones; if (!z) return;
@@ -558,6 +715,7 @@ function draw() {
   const t0 = performance.now();
   const useRef = REF.ready && REF.show && REF.el;
   if (useRef && REF.kind === 'video') syncRefVideo(false);
+  if (S.plan.footage) J.syncFootage(S.plan, S.t, S.playing, playRate());
   if (useRef && REF.mode === 'back') {
     const B = REF.buf || (REF.buf = document.createElement('canvas'));
     if (B.width !== c.width || B.height !== c.height) { B.width = c.width; B.height = c.height; }
@@ -609,6 +767,7 @@ function play() {
 }
 function pause() {
   S.playing = false; AP.stop(); AP.setFade(1); syncRefVideo(false);
+  if (S.plan) J.syncFootage(S.plan, S.t, false);
   $('btnPlay').textContent = '▶'; $('btnPlay').setAttribute('aria-label', '再生'); S.need = true;
 }
 function seek(t) {
@@ -1323,7 +1482,7 @@ async function resetAll() {
   audioSeq++;                                  // a song still being analysed must not come back after the reset
   S.project = mergeProject(null); S.project.lyrics = '';
   S.audio = null; if ($('audioFile')) $('audioFile').value = '';
-  clearRefMedia(true); clearPuppet('front');
+  clearRefMedia(true); clearPuppet('front'); clearFootage();
   if (J.forgetSong) await J.forgetSong();
   $('audioName').textContent = audioNameDefault;
   ED.undo = []; ED.redo = []; H.list = []; H.i = -1; lyricBase = null; S.selLines.clear(); S.lastSelLine = -1;
@@ -2217,7 +2376,7 @@ function updateTap() {
 
 /* ---------------- sync all inputs from project ---------------- */
 function syncUI() {
-  syncPuppet();
+  syncPuppet(); syncFootageUI();
   $('songTitle').value = S.project.title || ''; $('songArtist').value = S.project.artist || '';
   $('lyrics').value = S.project.lyrics;
   $('bpm').value = S.project.timing.bpm > 0 ? S.project.timing.bpm : '';
@@ -2552,7 +2711,7 @@ function bind() {
   });
   window.addEventListener('resize', () => { sizeViewport(); drawTimeline(); });
   if (window.ResizeObserver) new ResizeObserver(() => { sizeViewport(); drawTimeline(); }).observe($('viewport'));
-  bindPuppet();
+  bindReference(); bindFootage(); bindPuppet();
   bindFollow();
   bindDrop();
 }
@@ -2581,7 +2740,7 @@ async function openProjectFile(f) {
     S.project = np;
     // another project: undo and 前の案 / 次の案 belonged to the old one
     ED.undo = []; ED.redo = []; H.list = []; H.i = -1; lyricBase = null; S.selLines.clear(); S.lastSelLine = -1;
-    syncUI(); replan(); restoreFonts(); restorePuppet(); commit(); updateEditBtns(); flushSave();
+    syncUI(); replan(); restoreFonts(); restorePuppet(); restoreFootage(); commit(); updateEditBtns(); flushSave();
   }
   catch (err) { showMsg('プロジェクトを読み込めませんでした'); setTimeout(() => showMsg(null), 2500); }
 }
@@ -2702,7 +2861,7 @@ async function restoreFonts() {
 function boot() {
   S.project = loadLocal();
   bind(); initVolume(); syncUI(); syncLoopBtn(); replan();
-  restoreFonts(); restorePuppet();
+  restoreFonts(); restorePuppet(); restoreFootage();
   // first visit on a phone: スマホ mode
   let mode = window.matchMedia && window.matchMedia('(max-width: 760px)').matches ? 'mobile' : 'easy';
   try { mode = localStorage.getItem('jizura.mode') || mode; } catch (e) {}

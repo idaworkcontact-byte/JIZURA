@@ -35,6 +35,7 @@ J.defaultProject = () => ({
   timing: { bpm: 0, offset: 0.4, snap: true, tail: 0.9, lastDur: 0, tailFixed: false, lineTimes: {}, lineScale: 1 },
   fadeOut: { video: 0, audio: 0 },
   puppet: null,                   // 紙人形（ペープサート）: J.defaultPuppet() once a picture is chosen
+  footage: null,                  // 自分の動画・写真: J.defaultFootage() once a file is chosen
   overrides: {},
   locks: { tech: {}, params: {} },   // groups and values Randomize / Shuffle must not change (UI side only)
   colors: { enabled: false },
@@ -349,6 +350,7 @@ J.plan = (project, audio) => {
     lang: J.resolveLang ? J.resolveLang(project) : 'ja',   // 歌詞の言語 (auto → detected)
   };
   if (project.puppet && project.puppet.on && J.cleanPuppet) plan.puppet = J.cleanPuppet(project.puppet);   // 紙人形
+  if (project.footage && project.footage.on && J.cleanFootage) plan.footage = J.cleanFootage(project.footage);   // 自分の動画・写真
   if (J.setLang) J.setLang(plan.lang);                     // chunking + measuring below use this language
   if (J.setTypeset) J.setTypeset(plan.typeset);
   const beats = plan.beats;
