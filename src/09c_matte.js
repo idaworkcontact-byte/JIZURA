@@ -1,7 +1,7 @@
 /* ============================================================
    JIZURA — 人の切り抜き: finds the people in a photo or a video and clears everything else.
    Runs entirely in the browser with MediaPipe's selfie multiclass model. The files are in vendor/mediapipe/ next to the page
-   (about 26 MB) and are fetched from there the first time they are needed — nothing is sent anywhere.
+   (about 32 MB) and are fetched from there the first time they are needed — nothing is sent anywhere.
    MediaPipe is pinned to 0.10.21: the 1.x releases report usage to Google.
    ============================================================ */
 (() => {
@@ -10,15 +10,21 @@ const N = 256;                                             // the model looks at
 const mk = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 const base = () => new URL((document.documentElement.lang === 'ja' ? '' : '../') + 'vendor/mediapipe/', location.href).href;
 
-let seg = null;
+let seg = null, pose = null, kit = null;
+const loadKit = () => kit || (kit = (async () => { const at = base(), M = await import(at + 'vision_bundle.mjs'); return { at, M, files: await M.FilesetResolver.forVisionTasks(at + 'wasm') }; })().catch(e => { kit = null; throw e; }));
+const noModel = e => { const err = new Error(e && e.message ? e.message : String(e)); err.code = 'model'; throw err; };
+/* skeletons, for src/09d_target.js */
+J.loadPose = () => pose || (pose = loadKit().then(({ at, M, files }) => M.PoseLandmarker.createFromOptions(files, {
+  baseOptions: { modelAssetPath: at + 'pose_landmarker_lite.task', delegate: 'CPU' },
+  runningMode: 'IMAGE', numPoses: 6, minPoseDetectionConfidence: 0.4, minPosePresenceConfidence: 0.4,
+})).catch(e => { pose = null; noModel(e); }));
 J.loadMatte = () => seg || (seg = (async () => {
-  const at = base(), M = await import(at + 'vision_bundle.mjs');
-  const files = await M.FilesetResolver.forVisionTasks(at + 'wasm');
+  const { at, M, files } = await loadKit();
   return M.ImageSegmenter.createFromOptions(files, {
     baseOptions: { modelAssetPath: at + 'selfie_multiclass_256x256.tflite', delegate: 'CPU' },
     runningMode: 'IMAGE', outputConfidenceMasks: true, outputCategoryMask: false,
   });
-})().catch(e => { seg = null; const err = new Error(e && e.message ? e.message : String(e)); err.code = 'model'; throw err; }));
+})().catch(e => { seg = null; noModel(e); }));
 
 /* how much each pixel of one part of the picture belongs to a person (N x N, 0..1) */
 let eye = null;
@@ -103,14 +109,15 @@ J.onlyPeople = (a, who, n = F, nw = N) => {
   return any;
 };
 /* the area x0, y0, rw x rh of src → { m, w, h } how much each pixel belongs to a person, or null */
-const lookFine = async (R, S, src, x0, y0, rw, rh) => {
+const lookFine = async (R, S, src, x0, y0, rw, rh, T) => {
   const long = Math.max(rw, rh), q = { x: x0 + rw / 2 - long / 2, y: y0 + rh / 2 - long / 2, w: long, h: long }, k = F / long, c = mk(F, F), x = c.getContext('2d');
   x.fillStyle = '#808080'; x.fillRect(0, 0, F, F); x.imageSmoothingQuality = 'high'; x.drawImage(src, x0, y0, rw, rh, (x0 - q.x) * k, (y0 - q.y) * k, rw * k, rh * k);
-  const im = await createImageBitmap(c); let a; try { a = (await R.alpha(im)).data; } finally { im.close(); }
-  if (!J.onlyPeople(a, look(S, src, q))) return null;
+  const im = await createImageBitmap(c); let a; try { a = (await R.alpha(im, q)).data; } finally { im.close(); }
+  const who = look(S, src, q);
+  if (!T && !J.onlyPeople(a, who)) return null;
   const w = Math.max(1, Math.round(rw * k)), h = Math.max(1, Math.round(rh * k)), ox = Math.min(F - w, Math.round((x0 - q.x) * k)), oy = Math.min(F - h, Math.round((y0 - q.y) * k)), m = new Float32Array(w * h);
   for (let y = 0; y < h; y++) m.set(a.subarray((y + oy) * F + ox, (y + oy) * F + ox + w), y * w);
-  return { m, w, h };
+  return { m, w, h, who, q };
 };
 /* the same with the small model: one square around them, or two overlapping ones along a tall / wide figure */
 const lookTwice = (S, src, x0, y0, rw, rh) => {
@@ -132,27 +139,32 @@ const lookTwice = (S, src, x0, y0, rw, rh) => {
 };
 /* src: a canvas. → { canvas, x, y } the people alone, cropped, and where that crop sits in src; null when nobody is found.
    last: where they were in the video's previous drawing — saves the first look, unless they moved out of that area.
-   R: the model from J.loadFineMatte, for the careful version */
-J.cutPeople = async (src, last = null, R = null) => {
+   R: the model from J.loadFineMatte, for the careful version. T: { me, others } from src/09d_target.js, to keep one person only */
+J.cutPeople = async (src, last = null, R = null, T = null) => {
   const S = await J.loadMatte(), W = src.width, H = src.height;
   // 1. where are they? — the whole picture at once
-  let B = last;
+  let B = T ? T.me.box : last;
   if (!B) { const f = J.keepBodies(look(S, src, { x: 0, y: 0, w: W, h: H }), N, N); if (!f) return null; B = { x: f.x0 / N * W, y: f.y0 / N * H, w: (f.x1 + 1 - f.x0) / N * W, h: (f.y1 + 1 - f.y0) / N * H }; }
-  const px = B.x, py = B.y, pw = B.w, ph = B.h, pad = Math.max(pw, ph) * (last ? 0.12 : 0.07);
+  const px = B.x, py = B.y, pw = B.w, ph = B.h, pad = Math.max(pw, ph) * (T ? 0.05 : last ? 0.12 : 0.07);
   const x0 = Math.max(0, Math.floor(px - pad)), y0 = Math.max(0, Math.floor(py - pad)), x1 = Math.min(W, Math.ceil(px + pw + pad)), y1 = Math.min(H, Math.ceil(py + ph + pad)), rw = x1 - x0, rh = y1 - y0;
   // 2. look closer
-  const close = R ? await lookFine(R, S, src, x0, y0, rw, rh) : lookTwice(S, src, x0, y0, rw, rh);
+  let close = R && rw > 0 && rh > 0 ? await lookFine(R, S, src, x0, y0, rw, rh, T) : null, sharp = !!close;
+  if (T) {
+    if (!(rw > 0 && rh > 0)) return null;
+    const only = c => J.onlyTarget(c.m, c.w, c.h, x0, y0, rw, rh, T, c.who, c.q, N);
+    if (!close || !only(close)) { close = lookTwice(S, src, x0, y0, rw, rh); sharp = false; if (!only(close)) return null; }     // the careful model preferred something else
+  } else if (!R) close = lookTwice(S, src, x0, y0, rw, rh);
   if (!close) return last ? J.cutPeople(src, null, R) : null;
   const { m, w, h } = close;
   const body = J.keepBodies(m, w, h, 0.35);
-  if (last && (!body || (body.x0 < 2 && x0 > 0) || (body.y0 < 2 && y0 > 0) || (body.x1 > w - 3 && x1 < W) || (body.y1 > h - 3 && y1 < H))) return J.cutPeople(src, null, R);   // left the area: look again
+  if (last && !T && (!body || (body.x0 < 2 && x0 > 0) || (body.y0 < 2 && y0 > 0) || (body.x1 > w - 3 && x1 < W) || (body.y1 > h - 3 && y1 < H))) return J.cutPeople(src, null, R);   // left the area: look again
   if (!body) return null;
   // 3. snap to the picture's own edges
   const small = mk(w, h), sx = small.getContext('2d', { willReadFrequently: true }); sx.drawImage(src, x0, y0, rw, rh, 0, 0, w, h);
   const id = sx.getImageData(0, 0, w, h), d = id.data, g = new Float32Array(w * h);
   for (let i = 0; i < g.length; i++) g[i] = (d[i * 4] * 0.299 + d[i * 4 + 1] * 0.587 + d[i * 4 + 2] * 0.114) / 255;
-  const al = R ? null : snapEdges(m, g, w, h, Math.max(2, Math.round(Math.max(w, h) / 170)), 1e-4);          // the careful one is already sharp
-  for (let i = 0; i < g.length; i++) d[i * 4 + 3] = m[i] < 0.02 ? 0 : 255 * (R ? m[i] : J.clamp((al[i] - 0.38) / 0.3));
+  const al = sharp ? null : snapEdges(m, g, w, h, Math.max(2, Math.round(Math.max(w, h) / 170)), 1e-4);          // the careful one is already sharp
+  for (let i = 0; i < g.length; i++) d[i * 4 + 3] = m[i] < 0.02 ? 0 : 255 * (sharp ? m[i] : J.clamp((al[i] - 0.38) / 0.3));
   sx.putImageData(id, 0, 0);
   const out = mk(rw, rh), ox = out.getContext('2d');
   ox.drawImage(src, -x0, -y0); ox.globalCompositeOperation = 'destination-in'; ox.imageSmoothingQuality = 'high'; ox.drawImage(small, 0, 0, rw, rh);
@@ -168,38 +180,83 @@ const until = (el, ok, bad = 'error', ms = 20000) => new Promise((res, rej) => {
   const yes = end(res), no = end(() => rej(new Error('video'))), tm = setTimeout(no, ms);
   el.addEventListener(ok, yes); el.addEventListener(bad, no);
 });
-/* → { fps, frames: [{ img, x, y, w, h } | null], trimmed } (x from the middle of the body, y from the top of the video); null when nobody is found. stop() → true ends it early (throws 'stopped') */
-J.cutVideo = async (file, { onProgress = () => {}, stop = () => false, small = false, R = null } = {}) => {
-  const url = URL.createObjectURL(file), v = document.createElement('video');
+/* the drawings of a video: show(i) puts number i on the canvas cv */
+const openVideo = async file => {
+  const url = URL.createObjectURL(file), v = document.createElement('video'), close = () => { v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url); };
   v.muted = true; v.playsInline = true; v.preload = 'auto';
-  const halt = () => { if (stop()) throw new Error('stopped'); };
   try {
     const ready = until(v, 'loadeddata'); v.src = url; v.load(); await ready;
     if (!isFinite(v.duration)) { const s = until(v, 'seeked'); v.currentTime = 1e7; await s; }     // browser recordings carry no length
     const len = isFinite(v.duration) && v.duration > 0 ? v.duration : v.currentTime, dur = Math.min(J.MATTE_SEC, len);
     if (!(v.videoWidth > 0) || !(dur > 0)) throw new Error('video');
-    halt(); onProgress(0); await J.loadMatte(); halt();
-    const n = Math.max(1, Math.floor(dur * J.MATTE_FPS)), k = Math.min(1, 1920 / Math.max(v.videoWidth, v.videoHeight));
-    const cv = mk(v.videoWidth * k, v.videoHeight * k), x = cv.getContext('2d'), raw = [];
-    let last = null;
-    const most = (small ? 18e6 : 45e6) / n;                // pixels one drawing may keep: they all stay in memory
-    for (let i = 0; i < n; i++) {
+    const n = Math.max(1, Math.floor(dur * J.MATTE_FPS)), k = Math.min(1, 1920 / Math.max(v.videoWidth, v.videoHeight)), cv = mk(v.videoWidth * k, v.videoHeight * k), x = cv.getContext('2d');
+    const show = async i => {
       const t = Math.min((i + 0.5) / J.MATTE_FPS, Math.max(0, len - 0.02));
       if (Math.abs(v.currentTime - t) > 1e-3) { const done = until(v, 'seeked'); v.currentTime = t; await done; }
-      halt(); x.clearRect(0, 0, cv.width, cv.height); x.drawImage(v, 0, 0, cv.width, cv.height);
-      const r = await J.cutPeople(cv, i % 12 ? last : null, R); last = r && r.body;
+      x.clearRect(0, 0, cv.width, cv.height); x.drawImage(v, 0, 0, cv.width, cv.height);
+    };
+    return { n, cv, len, show, close };
+  } catch (e) { close(); throw e; }
+};
+/* who is in the video? Looks at a few drawings. → { i, bodies, alone, picture } of the one that shows the most people best; null without any */
+J.findPeopleInVideo = async (file, { stop = () => false } = {}) => {
+  const V = await openVideo(file);
+  try {
+    let best = null, most = 0;
+    for (let j = 0; j < 9; j++) {
+      const i = Math.min(V.n - 1, Math.floor((j + 0.5) / 9 * V.n)); await V.show(i); if (stop()) throw new Error('stopped');
+      const bodies = await J.findBodies(V.cv); if (!bodies.length) continue;
+      const inside = b => b.p.filter(q => q[2] > 0.5 && q[0] > 0 && q[1] > 0 && q[0] < V.cv.width && q[1] < V.cv.height).length / 33, score = bodies.length * 10 + bodies.reduce((s, b) => s + inside(b), 0) / bodies.length;
+      most = Math.max(most, bodies.length);
+      if (!best || score > best.score) { const p = mk(V.cv.width, V.cv.height); p.getContext('2d').drawImage(V.cv, 0, 0); best = { score, i, bodies, picture: p }; }
+      await new Promise(r => setTimeout(r, 0));
+    }
+    return best && Object.assign(best, { alone: most === 1 });
+  } finally { V.close(); }
+};
+/* → { fps, frames: [{ img, x, y, w, h } | null], trimmed } (x from the middle of the body, y from the top of the video); null when nobody is found.
+   target: { i, body, alone } — only this person (see J.findPeopleInVideo). stop() → true ends it early (throws 'stopped') */
+J.cutVideo = async (file, { onProgress = () => {}, stop = () => false, small = false, R = null, target = null } = {}) => {
+  const halt = () => { if (stop()) throw new Error('stopped'); };
+  const V = await openVideo(file);
+  try {
+    const { n, cv, len } = V;
+    halt(); onProgress(0); await J.loadMatte(); halt();
+    const raw = new Array(n).fill(null); let done = 0;
+    const most = (small ? 18e6 : 45e6) / n;                // pixels one drawing may keep: they all stay in memory
+    const cut = (i, r) => {
       if (r) {
         const w = r.canvas.width, h = r.canvas.height, s = Math.min(1, Math.sqrt(most / (w * h))), c = mk(w * s, h * s), cx = c.getContext('2d'); cx.imageSmoothingQuality = 'high'; cx.drawImage(r.canvas, 0, 0, c.width, c.height);
-        raw.push({ img: c, x: r.x, y: r.y, w, h, cx: r.cx });
-      } else raw.push(null);
-      onProgress((i + 1) / n); await new Promise(r2 => setTimeout(r2, 0));
+        raw[i] = { img: c, x: r.x, y: r.y, w, h, cx: r.cx };
+      }
+      onProgress(++done / n); return new Promise(r2 => setTimeout(r2, 0));
+    };
+    if (target) {
+      const shots = [];                                    // the room without people, when the camera stands still
+      for (let j = 0; j < 24; j++) { await V.show(Math.min(n - 1, Math.floor((j + 0.5) / 24 * n))); halt(); const c = mk(cv.width / 2, cv.height / 2); c.getContext('2d').drawImage(cv, 0, 0, c.width, c.height); shots.push({ c, bodies: await J.findBodies(c) }); await new Promise(r => setTimeout(r, 0)); }
+      const room = J.makeRoom(shots.filter(s => s.bodies.length));
+      // one person: from the drawing where they were chosen to the end, then back to the start
+      for (const [from, by] of [[target.i, 1], [target.i - 1, -1]]) {
+        await V.show(target.i); const track = J.makeTracker(cv, target.body, !target.alone); let last = null;
+        for (let i = from; i >= 0 && i < n; i += by) {
+          await V.show(i); halt();
+          const T = await track.next(cv); let r = null;
+          if (T.me && room) T.room = room(cv);
+          if (T.me) r = await J.cutPeople(cv, null, R, T);
+          else if (target.alone && !T.others.length) r = await J.cutPeople(cv, last, R);          // too close to the camera for a skeleton
+          last = r && r.body; await cut(i, r);
+        }
+      }
+    } else {
+      let last = null;
+      for (let i = 0; i < n; i++) { await V.show(i); halt(); const r = await J.cutPeople(cv, i % 12 ? last : null, R); last = r && r.body; await cut(i, r); }
     }
     if (raw.filter(Boolean).length < n * 0.1) return null;
     // the stick stays behind the body: every drawing is centred on it (smoothed over a third of a second)
     const at = raw.map((f, i) => { let a = 0, c = 0; for (let j = Math.max(0, i - 2); j <= Math.min(n - 1, i + 2); j++) if (raw[j]) { a += raw[j].cx; c++; } return c ? a / c : 0; });
     const frames = raw.map((f, i) => f && { img: f.img, x: f.x - at[i], y: f.y, w: f.w, h: f.h });
     return { fps: J.MATTE_FPS, frames, trimmed: len > J.MATTE_SEC + 0.1 };
-  } finally { v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url); }
+  } finally { V.close(); }
 };
 /* the finished drawings as compressed pictures, to keep them in this browser — and back */
 J.packClip = async c => ({ fps: c.fps, frames: await Promise.all(c.frames.map(async f => f && { x: f.x, y: f.y, w: f.w, h: f.h, b: await new Promise(r => f.img.toBlob(r, 'image/webp', 0.9)) })) });

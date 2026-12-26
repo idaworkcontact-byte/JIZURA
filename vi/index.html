@@ -425,6 +425,12 @@ button.small.primary { padding: 4px 12px; }
 .pup-host .pup-opts .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 10px; }
 .pup-host .field input[type=range] { width: 100%; accent-color: var(--amber); }
 .pup-host .note { margin-bottom: 0; }
+dialog.pup-pick { width: fit-content; min-width: min(360px, calc(100vw - 32px)); max-width: calc(100vw - 32px); }
+.pup-who { position: relative; width: min(560px, calc(100vw - 84px), calc((100vh - 290px) * var(--shape))); min-width: 150px; aspect-ratio: var(--shape); margin: 0 auto 16px; overflow: hidden; border-radius: var(--r); }
+.pup-who canvas { display: block; width: 100%; height: 100%; }
+.pup-who button { position: absolute; padding: 0; border: 2px solid var(--amber); border-radius: var(--r); background: transparent; cursor: pointer; }
+.pup-who button:hover, .pup-who button:focus-visible { background: rgba(255,255,255,0.22); border-width: 4px; }
+.pup-who b { position: absolute; left: 0; top: 0; min-width: 26px; padding: 3px 6px; background: var(--amber); color: #111; font-size: 15px; line-height: 1.2; text-align: center; }
 
 /* ================= スマホ mode (#app.is-mobile) =================
    one column: sticky header with おまかせ, the preview right under it, then folding sections */
@@ -5683,7 +5689,7 @@ J.drawPuppet = (ctx, plan, t, scale) => {
 /* ============================================================
    JIZURA — 人の切り抜き: finds the people in a photo or a video and clears everything else.
    Runs entirely in the browser with MediaPipe's selfie multiclass model. The files are in vendor/mediapipe/ next to the page
-   (about 26 MB) and are fetched from there the first time they are needed — nothing is sent anywhere.
+   (about 32 MB) and are fetched from there the first time they are needed — nothing is sent anywhere.
    MediaPipe is pinned to 0.10.21: the 1.x releases report usage to Google.
    ============================================================ */
 (() => {
@@ -5692,15 +5698,21 @@ const N = 256;                                             // the model looks at
 const mk = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 const base = () => new URL((document.documentElement.lang === 'ja' ? '' : '../') + 'vendor/mediapipe/', location.href).href;
 
-let seg = null;
+let seg = null, pose = null, kit = null;
+const loadKit = () => kit || (kit = (async () => { const at = base(), M = await import(at + 'vision_bundle.mjs'); return { at, M, files: await M.FilesetResolver.forVisionTasks(at + 'wasm') }; })().catch(e => { kit = null; throw e; }));
+const noModel = e => { const err = new Error(e && e.message ? e.message : String(e)); err.code = 'model'; throw err; };
+/* skeletons, for src/09d_target.js */
+J.loadPose = () => pose || (pose = loadKit().then(({ at, M, files }) => M.PoseLandmarker.createFromOptions(files, {
+  baseOptions: { modelAssetPath: at + 'pose_landmarker_lite.task', delegate: 'CPU' },
+  runningMode: 'IMAGE', numPoses: 6, minPoseDetectionConfidence: 0.4, minPosePresenceConfidence: 0.4,
+})).catch(e => { pose = null; noModel(e); }));
 J.loadMatte = () => seg || (seg = (async () => {
-  const at = base(), M = await import(at + 'vision_bundle.mjs');
-  const files = await M.FilesetResolver.forVisionTasks(at + 'wasm');
+  const { at, M, files } = await loadKit();
   return M.ImageSegmenter.createFromOptions(files, {
     baseOptions: { modelAssetPath: at + 'selfie_multiclass_256x256.tflite', delegate: 'CPU' },
     runningMode: 'IMAGE', outputConfidenceMasks: true, outputCategoryMask: false,
   });
-})().catch(e => { seg = null; const err = new Error(e && e.message ? e.message : String(e)); err.code = 'model'; throw err; }));
+})().catch(e => { seg = null; noModel(e); }));
 
 /* how much each pixel of one part of the picture belongs to a person (N x N, 0..1) */
 let eye = null;
@@ -5785,14 +5797,15 @@ J.onlyPeople = (a, who, n = F, nw = N) => {
   return any;
 };
 /* the area x0, y0, rw x rh of src → { m, w, h } how much each pixel belongs to a person, or null */
-const lookFine = async (R, S, src, x0, y0, rw, rh) => {
+const lookFine = async (R, S, src, x0, y0, rw, rh, T) => {
   const long = Math.max(rw, rh), q = { x: x0 + rw / 2 - long / 2, y: y0 + rh / 2 - long / 2, w: long, h: long }, k = F / long, c = mk(F, F), x = c.getContext('2d');
   x.fillStyle = '#808080'; x.fillRect(0, 0, F, F); x.imageSmoothingQuality = 'high'; x.drawImage(src, x0, y0, rw, rh, (x0 - q.x) * k, (y0 - q.y) * k, rw * k, rh * k);
-  const im = await createImageBitmap(c); let a; try { a = (await R.alpha(im)).data; } finally { im.close(); }
-  if (!J.onlyPeople(a, look(S, src, q))) return null;
+  const im = await createImageBitmap(c); let a; try { a = (await R.alpha(im, q)).data; } finally { im.close(); }
+  const who = look(S, src, q);
+  if (!T && !J.onlyPeople(a, who)) return null;
   const w = Math.max(1, Math.round(rw * k)), h = Math.max(1, Math.round(rh * k)), ox = Math.min(F - w, Math.round((x0 - q.x) * k)), oy = Math.min(F - h, Math.round((y0 - q.y) * k)), m = new Float32Array(w * h);
   for (let y = 0; y < h; y++) m.set(a.subarray((y + oy) * F + ox, (y + oy) * F + ox + w), y * w);
-  return { m, w, h };
+  return { m, w, h, who, q };
 };
 /* the same with the small model: one square around them, or two overlapping ones along a tall / wide figure */
 const lookTwice = (S, src, x0, y0, rw, rh) => {
@@ -5814,27 +5827,32 @@ const lookTwice = (S, src, x0, y0, rw, rh) => {
 };
 /* src: a canvas. → { canvas, x, y } the people alone, cropped, and where that crop sits in src; null when nobody is found.
    last: where they were in the video's previous drawing — saves the first look, unless they moved out of that area.
-   R: the model from J.loadFineMatte, for the careful version */
-J.cutPeople = async (src, last = null, R = null) => {
+   R: the model from J.loadFineMatte, for the careful version. T: { me, others } from src/09d_target.js, to keep one person only */
+J.cutPeople = async (src, last = null, R = null, T = null) => {
   const S = await J.loadMatte(), W = src.width, H = src.height;
   // 1. where are they? — the whole picture at once
-  let B = last;
+  let B = T ? T.me.box : last;
   if (!B) { const f = J.keepBodies(look(S, src, { x: 0, y: 0, w: W, h: H }), N, N); if (!f) return null; B = { x: f.x0 / N * W, y: f.y0 / N * H, w: (f.x1 + 1 - f.x0) / N * W, h: (f.y1 + 1 - f.y0) / N * H }; }
-  const px = B.x, py = B.y, pw = B.w, ph = B.h, pad = Math.max(pw, ph) * (last ? 0.12 : 0.07);
+  const px = B.x, py = B.y, pw = B.w, ph = B.h, pad = Math.max(pw, ph) * (T ? 0.05 : last ? 0.12 : 0.07);
   const x0 = Math.max(0, Math.floor(px - pad)), y0 = Math.max(0, Math.floor(py - pad)), x1 = Math.min(W, Math.ceil(px + pw + pad)), y1 = Math.min(H, Math.ceil(py + ph + pad)), rw = x1 - x0, rh = y1 - y0;
   // 2. look closer
-  const close = R ? await lookFine(R, S, src, x0, y0, rw, rh) : lookTwice(S, src, x0, y0, rw, rh);
+  let close = R && rw > 0 && rh > 0 ? await lookFine(R, S, src, x0, y0, rw, rh, T) : null, sharp = !!close;
+  if (T) {
+    if (!(rw > 0 && rh > 0)) return null;
+    const only = c => J.onlyTarget(c.m, c.w, c.h, x0, y0, rw, rh, T, c.who, c.q, N);
+    if (!close || !only(close)) { close = lookTwice(S, src, x0, y0, rw, rh); sharp = false; if (!only(close)) return null; }     // the careful model preferred something else
+  } else if (!R) close = lookTwice(S, src, x0, y0, rw, rh);
   if (!close) return last ? J.cutPeople(src, null, R) : null;
   const { m, w, h } = close;
   const body = J.keepBodies(m, w, h, 0.35);
-  if (last && (!body || (body.x0 < 2 && x0 > 0) || (body.y0 < 2 && y0 > 0) || (body.x1 > w - 3 && x1 < W) || (body.y1 > h - 3 && y1 < H))) return J.cutPeople(src, null, R);   // left the area: look again
+  if (last && !T && (!body || (body.x0 < 2 && x0 > 0) || (body.y0 < 2 && y0 > 0) || (body.x1 > w - 3 && x1 < W) || (body.y1 > h - 3 && y1 < H))) return J.cutPeople(src, null, R);   // left the area: look again
   if (!body) return null;
   // 3. snap to the picture's own edges
   const small = mk(w, h), sx = small.getContext('2d', { willReadFrequently: true }); sx.drawImage(src, x0, y0, rw, rh, 0, 0, w, h);
   const id = sx.getImageData(0, 0, w, h), d = id.data, g = new Float32Array(w * h);
   for (let i = 0; i < g.length; i++) g[i] = (d[i * 4] * 0.299 + d[i * 4 + 1] * 0.587 + d[i * 4 + 2] * 0.114) / 255;
-  const al = R ? null : snapEdges(m, g, w, h, Math.max(2, Math.round(Math.max(w, h) / 170)), 1e-4);          // the careful one is already sharp
-  for (let i = 0; i < g.length; i++) d[i * 4 + 3] = m[i] < 0.02 ? 0 : 255 * (R ? m[i] : J.clamp((al[i] - 0.38) / 0.3));
+  const al = sharp ? null : snapEdges(m, g, w, h, Math.max(2, Math.round(Math.max(w, h) / 170)), 1e-4);          // the careful one is already sharp
+  for (let i = 0; i < g.length; i++) d[i * 4 + 3] = m[i] < 0.02 ? 0 : 255 * (sharp ? m[i] : J.clamp((al[i] - 0.38) / 0.3));
   sx.putImageData(id, 0, 0);
   const out = mk(rw, rh), ox = out.getContext('2d');
   ox.drawImage(src, -x0, -y0); ox.globalCompositeOperation = 'destination-in'; ox.imageSmoothingQuality = 'high'; ox.drawImage(small, 0, 0, rw, rh);
@@ -5850,42 +5868,282 @@ const until = (el, ok, bad = 'error', ms = 20000) => new Promise((res, rej) => {
   const yes = end(res), no = end(() => rej(new Error('video'))), tm = setTimeout(no, ms);
   el.addEventListener(ok, yes); el.addEventListener(bad, no);
 });
-/* → { fps, frames: [{ img, x, y, w, h } | null], trimmed } (x from the middle of the body, y from the top of the video); null when nobody is found. stop() → true ends it early (throws 'stopped') */
-J.cutVideo = async (file, { onProgress = () => {}, stop = () => false, small = false, R = null } = {}) => {
-  const url = URL.createObjectURL(file), v = document.createElement('video');
+/* the drawings of a video: show(i) puts number i on the canvas cv */
+const openVideo = async file => {
+  const url = URL.createObjectURL(file), v = document.createElement('video'), close = () => { v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url); };
   v.muted = true; v.playsInline = true; v.preload = 'auto';
-  const halt = () => { if (stop()) throw new Error('stopped'); };
   try {
     const ready = until(v, 'loadeddata'); v.src = url; v.load(); await ready;
     if (!isFinite(v.duration)) { const s = until(v, 'seeked'); v.currentTime = 1e7; await s; }     // browser recordings carry no length
     const len = isFinite(v.duration) && v.duration > 0 ? v.duration : v.currentTime, dur = Math.min(J.MATTE_SEC, len);
     if (!(v.videoWidth > 0) || !(dur > 0)) throw new Error('video');
-    halt(); onProgress(0); await J.loadMatte(); halt();
-    const n = Math.max(1, Math.floor(dur * J.MATTE_FPS)), k = Math.min(1, 1920 / Math.max(v.videoWidth, v.videoHeight));
-    const cv = mk(v.videoWidth * k, v.videoHeight * k), x = cv.getContext('2d'), raw = [];
-    let last = null;
-    const most = (small ? 18e6 : 45e6) / n;                // pixels one drawing may keep: they all stay in memory
-    for (let i = 0; i < n; i++) {
+    const n = Math.max(1, Math.floor(dur * J.MATTE_FPS)), k = Math.min(1, 1920 / Math.max(v.videoWidth, v.videoHeight)), cv = mk(v.videoWidth * k, v.videoHeight * k), x = cv.getContext('2d');
+    const show = async i => {
       const t = Math.min((i + 0.5) / J.MATTE_FPS, Math.max(0, len - 0.02));
       if (Math.abs(v.currentTime - t) > 1e-3) { const done = until(v, 'seeked'); v.currentTime = t; await done; }
-      halt(); x.clearRect(0, 0, cv.width, cv.height); x.drawImage(v, 0, 0, cv.width, cv.height);
-      const r = await J.cutPeople(cv, i % 12 ? last : null, R); last = r && r.body;
+      x.clearRect(0, 0, cv.width, cv.height); x.drawImage(v, 0, 0, cv.width, cv.height);
+    };
+    return { n, cv, len, show, close };
+  } catch (e) { close(); throw e; }
+};
+/* who is in the video? Looks at a few drawings. → { i, bodies, alone, picture } of the one that shows the most people best; null without any */
+J.findPeopleInVideo = async (file, { stop = () => false } = {}) => {
+  const V = await openVideo(file);
+  try {
+    let best = null, most = 0;
+    for (let j = 0; j < 9; j++) {
+      const i = Math.min(V.n - 1, Math.floor((j + 0.5) / 9 * V.n)); await V.show(i); if (stop()) throw new Error('stopped');
+      const bodies = await J.findBodies(V.cv); if (!bodies.length) continue;
+      const inside = b => b.p.filter(q => q[2] > 0.5 && q[0] > 0 && q[1] > 0 && q[0] < V.cv.width && q[1] < V.cv.height).length / 33, score = bodies.length * 10 + bodies.reduce((s, b) => s + inside(b), 0) / bodies.length;
+      most = Math.max(most, bodies.length);
+      if (!best || score > best.score) { const p = mk(V.cv.width, V.cv.height); p.getContext('2d').drawImage(V.cv, 0, 0); best = { score, i, bodies, picture: p }; }
+      await new Promise(r => setTimeout(r, 0));
+    }
+    return best && Object.assign(best, { alone: most === 1 });
+  } finally { V.close(); }
+};
+/* → { fps, frames: [{ img, x, y, w, h } | null], trimmed } (x from the middle of the body, y from the top of the video); null when nobody is found.
+   target: { i, body, alone } — only this person (see J.findPeopleInVideo). stop() → true ends it early (throws 'stopped') */
+J.cutVideo = async (file, { onProgress = () => {}, stop = () => false, small = false, R = null, target = null } = {}) => {
+  const halt = () => { if (stop()) throw new Error('stopped'); };
+  const V = await openVideo(file);
+  try {
+    const { n, cv, len } = V;
+    halt(); onProgress(0); await J.loadMatte(); halt();
+    const raw = new Array(n).fill(null); let done = 0;
+    const most = (small ? 18e6 : 45e6) / n;                // pixels one drawing may keep: they all stay in memory
+    const cut = (i, r) => {
       if (r) {
         const w = r.canvas.width, h = r.canvas.height, s = Math.min(1, Math.sqrt(most / (w * h))), c = mk(w * s, h * s), cx = c.getContext('2d'); cx.imageSmoothingQuality = 'high'; cx.drawImage(r.canvas, 0, 0, c.width, c.height);
-        raw.push({ img: c, x: r.x, y: r.y, w, h, cx: r.cx });
-      } else raw.push(null);
-      onProgress((i + 1) / n); await new Promise(r2 => setTimeout(r2, 0));
+        raw[i] = { img: c, x: r.x, y: r.y, w, h, cx: r.cx };
+      }
+      onProgress(++done / n); return new Promise(r2 => setTimeout(r2, 0));
+    };
+    if (target) {
+      const shots = [];                                    // the room without people, when the camera stands still
+      for (let j = 0; j < 24; j++) { await V.show(Math.min(n - 1, Math.floor((j + 0.5) / 24 * n))); halt(); const c = mk(cv.width / 2, cv.height / 2); c.getContext('2d').drawImage(cv, 0, 0, c.width, c.height); shots.push({ c, bodies: await J.findBodies(c) }); await new Promise(r => setTimeout(r, 0)); }
+      const room = J.makeRoom(shots.filter(s => s.bodies.length));
+      // one person: from the drawing where they were chosen to the end, then back to the start
+      for (const [from, by] of [[target.i, 1], [target.i - 1, -1]]) {
+        await V.show(target.i); const track = J.makeTracker(cv, target.body, !target.alone); let last = null;
+        for (let i = from; i >= 0 && i < n; i += by) {
+          await V.show(i); halt();
+          const T = await track.next(cv); let r = null;
+          if (T.me && room) T.room = room(cv);
+          if (T.me) r = await J.cutPeople(cv, null, R, T);
+          else if (target.alone && !T.others.length) r = await J.cutPeople(cv, last, R);          // too close to the camera for a skeleton
+          last = r && r.body; await cut(i, r);
+        }
+      }
+    } else {
+      let last = null;
+      for (let i = 0; i < n; i++) { await V.show(i); halt(); const r = await J.cutPeople(cv, i % 12 ? last : null, R); last = r && r.body; await cut(i, r); }
     }
     if (raw.filter(Boolean).length < n * 0.1) return null;
     // the stick stays behind the body: every drawing is centred on it (smoothed over a third of a second)
     const at = raw.map((f, i) => { let a = 0, c = 0; for (let j = Math.max(0, i - 2); j <= Math.min(n - 1, i + 2); j++) if (raw[j]) { a += raw[j].cx; c++; } return c ? a / c : 0; });
     const frames = raw.map((f, i) => f && { img: f.img, x: f.x - at[i], y: f.y, w: f.w, h: f.h });
     return { fps: J.MATTE_FPS, frames, trimmed: len > J.MATTE_SEC + 0.1 };
-  } finally { v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url); }
+  } finally { V.close(); }
 };
 /* the finished drawings as compressed pictures, to keep them in this browser — and back */
 J.packClip = async c => ({ fps: c.fps, frames: await Promise.all(c.frames.map(async f => f && { x: f.x, y: f.y, w: f.w, h: f.h, b: await new Promise(r => f.img.toBlob(r, 'image/webp', 0.9)) })) });
 J.unpackClip = async p => ({ fps: p.fps, frames: await Promise.all(p.frames.map(async f => f && { x: f.x, y: f.y, w: f.w, h: f.h, img: await createImageBitmap(f.b) })) });
+})();
+
+/* ============================================================
+   JIZURA — 対象の人だけ: follows one person through a video and keeps only them.
+   MediaPipe's pose model (vendor/mediapipe/pose_landmarker_lite.task) gives every person a skeleton. The skeleton says
+   who is who from one drawing to the next — whatever the background does — and which pixels are too far from the body to
+   belong to it (a chair behind the arm, somebody else next to them).
+   ============================================================ */
+(() => {
+'use strict';
+const mk = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
+const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+
+/* a skeleton: { p: 33 × [x, y, visibility], u: the length of the torso, c: its middle, box } in pixels of the canvas */
+J.makeBody = p => {
+  const sh = mid(p[11], p[12]), hip = mid(p[23], p[24]);
+  const u = Math.max(4, dist(sh, hip), dist(p[11], p[12]) * 1.25, (dist(p[23], p[25]) + dist(p[24], p[26])) * 0.55);
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const q of p) { x0 = Math.min(x0, q[0]); y0 = Math.min(y0, q[1]); x1 = Math.max(x1, q[0]); y1 = Math.max(y1, q[1]); }
+  return { p, u, c: mid(sh, hip), box: { x: x0 - u * 0.3, y: y0 - u * 0.5, w: x1 - x0 + u * 0.6, h: y1 - y0 + u * 0.75 } };
+};
+/* how far apart two skeletons are, in torsos */
+const apart = (a, b) => { let s = 0; for (const i of [0, 11, 12, 23, 24, 25, 26]) s += dist(a.p[i], b.p[i]); return s / 7 / Math.max(a.u, b.u); };
+
+/* everybody in the canvas (or in the part q of it) */
+J.findBodies = async (src, q = null) => {
+  const L = await J.loadPose(), W = src.width, H = src.height; let c = src, x0 = 0, y0 = 0;
+  if (q) { x0 = Math.max(0, Math.floor(q.x)); y0 = Math.max(0, Math.floor(q.y)); c = mk(Math.min(W, q.x + q.w) - x0, Math.min(H, q.y + q.h) - y0); c.getContext('2d').drawImage(src, -x0, -y0); }
+  const r = L.detect(c), all = r.landmarks.map(l => J.makeBody(l.map(k => [k.x * c.width + x0, k.y * c.height + y0, k.visibility == null ? 1 : k.visibility]))), out = [];
+  if (r.close) r.close();
+  const seen = b => b.p.reduce((s, k) => s + k[2], 0);
+  for (const b of all.sort((a, d) => seen(d) - seen(a))) if (!out.some(o => apart(o, b) < 0.45)) out.push(b);     // the model may report one person twice
+  return out;
+};
+/* the colours of the clothes, to tell people apart after they crossed: 4 × 4 × 4 bins of the upper body and of the thighs */
+const looksOf = (src, b) => {
+  const c = mk(16, 32), x = c.getContext('2d', { willReadFrequently: true }), o = new Float32Array(128), P = b.p;
+  const part = (pts, half) => {
+    const xs = pts.map(q => q[0]), ys = pts.map(q => q[1]), pad = b.u * 0.06, a = Math.min(...xs) - pad, t = Math.min(...ys), w = Math.max(...xs) - a + pad, h = Math.max(1, Math.max(...ys) - t);
+    x.clearRect(0, 0, 16, 32); x.drawImage(src, a, t, w, h, 0, 0, 16, 32); const d = x.getImageData(0, 0, 16, 32).data; let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 128) { o[half + (d[i] >> 6) * 16 + (d[i + 1] >> 6) * 4 + (d[i + 2] >> 6)]++; n++; }
+    for (let i = half; i < half + 64; i++) o[i] /= n || 1;
+  };
+  part([P[11], P[12], P[23], P[24]], 0); part([P[23], P[24], P[25], P[26]], 64);
+  return o;
+};
+/* how typical a colour is of somebody's clothes, 0..1 */
+const wears = (o, r, g, b) => { const i = (r >> 6) * 16 + (g >> 6) * 4 + (b >> 6); return Math.max(o[i], o[64 + i]); };
+const moved = (b, x, y) => J.makeBody(b.p.map(q => [q[0] + x, q[1] + y, q[2]]));
+const alike = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += Math.min(a[i], b[i]); return s / 2; };       // 0..1
+
+/* follows one person. first: their skeleton in the drawing where they were chosen; crowd: there are other people in the video */
+J.makeTracker = (src, first, crowd = true) => {
+  let at = first, v = [0, 0], lost = 0, rest = []; const looks = looksOf(src, first);        // rest: the other people, remembered while somebody hides them
+  return {
+    /* → { me: the skeleton or null, others: [...] } */
+    async next(src2) {
+      let all = await J.findBodies(src2);
+      const pick = () => {
+        let best = null, cost = Infinity;
+        for (const b of all) {
+          const go = [at.c[0] + v[0], at.c[1] + v[1]], far = Math.min(dist(b.c, go), dist(b.c, at.c)) / Math.max(at.u, b.u), same = alike(looksOf(src2, b), looks), size = Math.abs(Math.log(b.u / at.u));
+          if (rest.some(o => { if (o.seen < 2 || alike(o.looks, looks) > 0.75) return false; const d = dist(b.c, [o.at.c[0] + o.v[0], o.at.c[1] + o.v[1]]) / b.u, l = alike(looksOf(src2, b), o.looks); return d < 1.5 && d + (1 - l) * 1.6 < far + (1 - same) * 1.6; })) continue;          // rather the one next to them
+          if (far > 1.1 + lost * 0.25 || size > 0.6 + lost * 0.05 || same < (lost > 2 ? 0.45 : 0.2)) continue;
+          const k = far + (1 - same) * 1.6 + size * 0.7; if (k < cost) { cost = k; best = b; }
+        }
+        return best;
+      };
+      let me = pick();
+      if (!me) {                                           // small or half hidden: look again, closer
+        const B = at.box, p = at.u * 0.8, near = await J.findBodies(src2, { x: B.x + v[0] - p, y: B.y + v[1] - p, w: B.w + p * 2, h: B.h + p * 2 });
+        for (const b of near) if (!all.some(o => apart(o, b) < 0.45)) all.push(b);
+        me = pick();
+      }
+      if (me) {
+        const k = lost + 1; v = [0, 1].map(i => J.clamp((me.c[i] - at.c[i]) / k, -at.u * 0.6, at.u * 0.6) * 0.6 + v[i] * 0.2);
+        const mine = looksOf(src2, me); if (!all.some(o => o !== me && dist(o.c, me.c) < me.u * 1.5)) for (let i = 0; i < looks.length; i++) looks[i] = looks[i] * 0.95 + mine[i] * 0.05;     // the light changes
+        at = me; lost = 0;
+      } else { lost++; v = [v[0] * 0.6, v[1] * 0.6]; }
+      if (me && crowd) for (const side of [-1, 1]) {       // the model likes to overlook whoever is half behind somebody: look beside them as well
+        const far = me.u * 3.2, x = side < 0 ? me.c[0] - me.u * 0.2 - far : me.c[0] + me.u * 0.2;
+        if (all.some(b => b !== me && (b.c[0] - me.c[0]) * side > 0 && Math.abs(b.c[0] - me.c[0]) < far) || x > src2.width - me.u * 0.5 || x + far < me.u * 0.5) continue;
+        for (const b of await J.findBodies(src2, { x, y: me.box.y - me.u * 0.4, w: far, h: me.box.h + me.u * 0.8 })) {
+          const own = alike(looksOf(src2, b), looks), d = dist(b.c, me.c) / me.u;          // half a view of the person themselves is easily taken for one more
+          if (!all.some(o => apart(o, b) < 0.45) && b.u > me.u * 0.45 && b.u < me.u * 2 && (own < 0.6 ? d > 0.35 : d > 1.6)) all.push(b);
+        }
+      }
+      const left = all.filter(b => b !== me && !(me && apart(b, me) < 0.45)), next = [];
+      for (const o of rest) {
+        const go = [o.at.c[0] + o.v[0], o.at.c[1] + o.v[1]], j = left.map((b, i) => [dist(b.c, go) / b.u, i]).filter(q => q[0] < 1.2).sort((a, b) => a[0] - b[0])[0];
+        if (j) { const b = left.splice(j[1], 1)[0], k = o.gone + 1; next.push({ at: b, v: [0, 1].map(i => J.clamp((b.c[i] - o.at.c[i]) / k, -b.u, b.u) * 0.6 + o.v[i] * 0.4), gone: 0, seen: o.seen + 1, looks: o.looks }); }
+        else if (o.gone < 8 && o.seen > 1) next.push(Object.assign({}, o, { at: moved(o.at, o.v[0], o.v[1]), gone: o.gone + 1 }));
+      }
+      for (const b of left) next.push({ at: b, v: [0, 0], gone: 0, seen: 1, looks: looksOf(src2, b) });
+      rest = next;
+      // somebody who was not seen this time only counts while they pass right by
+      const near = rest.filter(o => !o.gone || dist(o.at.c, at.c) < at.u * 2);
+      return { me, looks, src: src2, others: near.map(o => o.at), dress: near.map(o => o.looks) };
+    },
+  };
+};
+
+/* what the room looks like without anybody: the middle value of every pixel over the drawings where nobody stands in front of it.
+   shots: [{ c: canvas, bodies }]. → same(canvas): a small map, 1 where the drawing shows just the room, 0 where something is in front of it, about 0.5 unknown; null when the camera moves */
+J.makeRoom = shots => {
+  if (shots.length < 5) return null;
+  const W = shots[0].c.width, H = shots[0].c.height, k = 480 / Math.max(W, H), w = Math.max(2, Math.round(W * k)), h = Math.max(2, Math.round(H * k)), n = w * h;
+  const cx = mk(w, h).getContext('2d', { willReadFrequently: true });
+  const read = c => { cx.imageSmoothingQuality = 'high'; cx.drawImage(c, 0, 0, w, h); return cx.getImageData(0, 0, w, h).data; };
+  const pics = shots.map(s => {
+    const d = new Uint8ClampedArray(read(s.c));
+    for (const b of s.bodies) {                            // keep people out of it (alpha 0)
+      const X0 = Math.max(0, Math.floor((b.box.x - b.u * 0.2) * k)), X1 = Math.min(w, Math.ceil((b.box.x + b.box.w + b.u * 0.2) * k)), Y0 = Math.max(0, Math.floor((b.box.y - b.u * 0.2) * k)), Y1 = Math.min(h, Math.ceil((b.box.y + b.box.h + b.u * 0.2) * k));
+      for (let y = Y0; y < Y1; y++) for (let x = X0; x < X1; x++) d[(y * w + x) * 4 + 3] = 0;
+    }
+    return d;
+  });
+  const room = new Float32Array(n * 3), known = new Uint8Array(n), v = [];
+  const middle = () => { for (let i = 0; i < n; i++) { for (let c = 0; c < 3; c++) { v.length = 0; for (const d of pics) if (d[i * 4 + 3]) v.push(d[i * 4 + c]); if (v.length < 3) break; v.sort((a, b) => a - b); room[i * 3 + c] = v[v.length >> 1]; if (c === 2) known[i] = 1; } } };
+  middle();
+  /* the camera's brightness drifts: one gain for each colour */
+  const gain = d => [0, 1, 2].map(c => { const q = []; for (let i = 0; i < n; i += 7) if (known[i] && d[i * 4 + 3] && room[i * 3 + c] > 24 && d[i * 4 + c] > 12 && d[i * 4 + c] < 245) q.push(d[i * 4 + c] / room[i * 3 + c]); q.sort((a, b) => a - b); return q.length > 50 ? J.clamp(q[q.length >> 1], 0.6, 1.6) : 1; });
+  let off = 0, all = 0;
+  for (const d of pics) { const g = gain(d); for (let i = 0; i < n; i += 5) if (known[i] && d[i * 4 + 3]) { all++; if (Math.max(...[0, 1, 2].map(c => Math.abs(d[i * 4 + c] / g[c] - room[i * 3 + c]))) > 16) off++; } }
+  if (!all || off / all > 0.12) return null;               // the picture changes everywhere: a moving camera
+  return c => {
+    const d = read(c), g = gain(d), s = new Float32Array(n).fill(0.5), o = new Float32Array(n).fill(0.5);          // 0.5: never seen empty
+    for (let i = 0; i < n; i++) if (known[i]) s[i] = J.clamp((20 - Math.max(Math.abs(d[i * 4] / g[0] - room[i * 3]), Math.abs(d[i * 4 + 1] / g[1] - room[i * 3 + 1]), Math.abs(d[i * 4 + 2] / g[2] - room[i * 3 + 2]))) / 10);
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x; o[i] = (s[i] * 2 + s[i - 1] + s[i + 1] + s[i - w] + s[i + w] + (s[i - w - 1] + s[i - w + 1] + s[i + w - 1] + s[i + w + 1]) * 0.5) / 8; }
+    return { s: o, w, h, k: w / c.width };
+  };
+};
+
+/* limbs and how thick they may be in clothes, in torsos */
+const LIMBS = [[11, 13, .25], [13, 15, .21], [15, 19, .17], [12, 14, .25], [14, 16, .21], [16, 20, .17], [23, 25, .29], [25, 27, .26], [27, 31, .17], [27, 29, .17], [24, 26, .29], [26, 28, .26], [28, 32, .17], [28, 30, .17], [11, 23, .3], [12, 24, .3], [11, 12, .27], [23, 24, .3]];
+/* 0 on the bones … 1 at the edge of the clothes … more: outside. On a grid of gw × gh over the area x0, y0, rw × rh */
+const reach = (b, x0, y0, rw, rh, gw, gh) => {
+  const o = new Float32Array(gw * gh).fill(9), P = b.p, u = b.u, kx = rw / gw, ky = rh / gh;
+  const line = (a, c, r) => {
+    const dx = c[0] - a[0], dy = c[1] - a[1], l = dx * dx + dy * dy || 1, R = r * u, m = R * 3;
+    const X0 = Math.max(0, Math.floor((Math.min(a[0], c[0]) - m - x0) / kx)), X1 = Math.min(gw - 1, Math.ceil((Math.max(a[0], c[0]) + m - x0) / kx)), Y0 = Math.max(0, Math.floor((Math.min(a[1], c[1]) - m - y0) / ky)), Y1 = Math.min(gh - 1, Math.ceil((Math.max(a[1], c[1]) + m - y0) / ky));
+    for (let gy = Y0; gy <= Y1; gy++) for (let gx = X0; gx <= X1; gx++) {
+      const x = x0 + (gx + 0.5) * kx - a[0], y = y0 + (gy + 0.5) * ky - a[1], t = J.clamp((x * dx + y * dy) / l), e = Math.hypot(x - dx * t, y - dy * t) / R, i = gy * gw + gx;
+      if (e < o[i]) o[i] = e;
+    }
+  };
+  for (const [a, c, r] of LIMBS) line(P[a], P[c], r);
+  const sh = mid(P[11], P[12]), hip = mid(P[23], P[24]), ears = mid(P[7], P[8]), up = [ears[0] + (ears[0] - sh[0]) * 0.35, ears[1] + (ears[1] - sh[1]) * 0.35];
+  line(sh, hip, .34); line(sh, ears, .2); line(P[0], ears, .3); line(ears, up, .34);                // body, neck, face, hair or a hat
+  return o;
+};
+/* m (w × h, the area x0, y0, rw × rh): keeps what belongs to T.me. who (nw × nw over the square q): the people model's own opinion.
+   → false when hardly anything of the person was in m */
+J.onlyTarget = (m, w, h, x0, y0, rw, rh, T, who, q, nw) => {
+  const gw = Math.max(2, Math.round(w / 3)), gh = Math.max(2, Math.round(h / 3)), mine = reach(T.me, x0, y0, rw, rh, gw, gh);
+  const low = b => Math.max(b.p[27][1], b.p[28][1], b.p[23][1]);
+  const near = T.others.map((b, i) => [b, T.dress && T.dress[i]]).filter(([b]) => b.box.x < x0 + rw && b.box.x + b.box.w > x0 && b.box.y < y0 + rh && b.box.y + b.box.h > y0).map(([b, dress]) => ({ dress, r: reach(b, x0, y0, rw, rh, gw, gh), front: low(b) > low(T.me) + T.me.u * 0.05 ? -0.12 : 0.12 }));
+  const f = new Float32Array(gw * gh); let pic = null;     // where two people meet, the colour of the clothes helps to tell them apart
+  if (near.some(o => o.dress)) { const x = mk(gw, gh).getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high'; x.drawImage(T.src, x0, y0, rw, rh, 0, 0, gw, gh); pic = x.getImageData(0, 0, gw, gh).data; }
+  for (let y = 0, i = 0; y < gh; y++) for (let x = 0; x < gw; x++, i++) {
+    let p = 1;
+    if (who) { const a = Math.floor((x0 + (x + 0.5) / gw * rw - q.x) / q.w * nw), b = Math.floor((y0 + (y + 0.5) / gh * rh - q.y) / q.h * nw); p = a >= 0 && b >= 0 && a < nw && b < nw ? who[b * nw + a] : 0; }
+    let edge = 1.02 + 0.75 * J.clamp((p - 0.35) / 0.4);  // loose clothes and hair may stick out, where the people model agrees that it is a person
+    if (T.room) {                                          // looks like the empty room: not them, unless the people model is sure or it is right on the bones
+      const a = Math.min(T.room.w - 1, Math.max(0, Math.floor((x0 + (x + 0.5) / gw * rw) * T.room.k))), b = Math.min(T.room.h - 1, Math.max(0, Math.floor((y0 + (y + 0.5) / gh * rh) * T.room.k)));
+      const same = J.clamp((T.room.s[b * T.room.w + a] - 0.55) / 0.3), fresh = J.clamp((0.3 - T.room.s[b * T.room.w + a]) / 0.2);
+      edge -= same * Math.max(0, edge - (0.5 + 0.55 * J.clamp((p - 0.3) / 0.4))); edge += fresh * Math.max(0, 2.1 - edge);          // something new right next to them is them: a leg that swings faster than the skeleton follows
+    }
+    let k = J.clamp((edge - mine[i]) / 0.12 + 0.5);
+    for (const o of near) if (o.r[i] < 1.9) {
+      const c = pic && o.dress ? J.clamp((wears(T.looks, pic[i * 4], pic[i * 4 + 1], pic[i * 4 + 2]) - wears(o.dress, pic[i * 4], pic[i * 4 + 1], pic[i * 4 + 2])) * 3, -1, 1) : 0;
+      k = Math.min(k, J.clamp(0.5 + (o.r[i] + o.front + c * 0.7 - mine[i]) * 4));
+    }              // nearer to somebody else; on a tie the one standing in front has it
+    f[i] = k;
+  }
+  // small gaps and specks in that decision are noise: smooth it over a few pixels
+  const g = Float32Array.from(f), R = Math.max(1, Math.round(T.me.u * 0.035 / rw * gw));
+  for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) { let s = 0, n = 0; for (let b = Math.max(0, y - R); b <= Math.min(gh - 1, y + R); b++) for (let a = Math.max(0, x - R); a <= Math.min(gw - 1, x + R); a++) { s += g[b * gw + a]; n++; } f[y * gw + x] = J.clamp((s / n - 0.35) / 0.3); }
+  let trunk = 0, core = 0, had = 0; const st = [], seen = new Uint8Array(w * h);
+  for (let y = 0, i = 0; y < h; y++) {
+    const v = J.clamp((y + 0.5) / h * gh - 0.5, 0, gh - 1), b = Math.min(gh - 2, Math.floor(v)), r = v - b;
+    for (let x = 0; x < w; x++, i++) {
+      const u = J.clamp((x + 0.5) / w * gw - 0.5, 0, gw - 1), a = Math.min(gw - 2, Math.floor(u)), s = u - a, j = b * gw + a;
+      const k = (f[j] * (1 - s) + f[j + 1] * s) * (1 - r) + (f[j + gw] * (1 - s) + f[j + gw + 1] * s) * r;
+      m[i] *= k;
+      if (mine[j] < 0.5) trunk++;
+      if (mine[j] < 0.5 && k > 0.6) { core++; if (m[i] > 0.4) { had++; seen[i] = 1; st.push(i); } }
+    }
+  }
+  // crumbs that no longer hang on the body
+  const go = i => { if (!seen[i] && m[i] > 0.1) { seen[i] = 1; st.push(i); } };
+  while (st.length) { const i = st.pop(), x = i % w; if (x > 0) go(i - 1); if (x < w - 1) go(i + 1); if (i >= w) go(i - w); if (i < w * (h - 1)) go(i + w); }
+  for (let i = 0; i < m.length; i++) if (!seen[i]) m[i] = 0;
+  return core > trunk * 0.4 && had > core * 0.45;          // mostly hidden behind somebody: better to keep the drawing before
+};
 })();
 
 /* ============================================================
@@ -59901,7 +60159,7 @@ function buildPuppetUI() {
       + chk('cut', 'Tự động xóa nền', 'Nền trơn được xóa ngay; ảnh có nền phức tạp chỉ giữ lại người. Video luôn chỉ giữ lại người')
       + `<div class="pup-fine" hidden>${chk('fine', 'Tách nền kỹ (lâu hơn)', 'Tách kỹ cả tay chân và đường viền. Lần đầu dùng sẽ tải khoảng 90 MB')}</div>`
       + chk('outline', 'Viền giấy trắng') + chk('stick', 'Gắn que')
-      + `</div><p class="note">Mọi hình ảnh (người, con vật, đồ vật) đều chuyển động như rối giấy. Với video, chỉ dùng người trong 20 giây đầu (không dùng âm thanh). Lần tách nền đầu tiên tải khoảng 26 MB. Hình ảnh và video chỉ được dùng trong trình duyệt này.</p>`;
+      + `</div><p class="note">Mọi hình ảnh (người, con vật, đồ vật) đều chuyển động như rối giấy. Với video, chỉ dùng người trong 20 giây đầu (không dùng âm thanh). Nếu có nhiều người, bạn có thể chọn người cần tách. Lần tách nền đầu tiên tải khoảng 32 MB. Hình ảnh và video chỉ được dùng trong trình duyệt này.</p>`;
   });
 }
 function syncPuppet() {
@@ -59955,12 +60213,40 @@ const needsPeople = f => { if (!f || !f.img || f.cut || !J.cleanPuppet(S.project
 const keepPuppet = async (side, f) => J.savePuppetFile(side, f.file, f.clip ? { clip: await J.packClip(f.clip) } : f.cut ? { cut: await new Promise(r => f.cut.toBlob(r, 'image/png')) } : {});
 const isVideoFile = f => /^video\//i.test(f.type || '') || /\.(mp4|webm|mov|m4v)$/i.test(f.name || '');
 /* a video: only its people are used */
+/* several people in the video: which one? → { i, body, alone }, null for everybody, undefined when cancelled */
+function choosePerson(found) {
+  const { picture, bodies } = found, W = picture.width, H = picture.height;
+  return new Promise(done => {
+    const dlg = document.createElement('dialog'); dlg.className = 'terms pup-pick';
+    dlg.innerHTML = '<h2>Chọn người cần tách</h2><p>Chỉ theo dõi và tách người bạn chọn. Người khác và nền sẽ không có trong ảnh.</p><div class="pup-who"></div><div class="terms-foot"><button type="button" class="ghost" value="stop">Hủy</button><button type="button" value="all">Tách tất cả mọi người</button></div>';
+    let answer; const box = dlg.querySelector('.pup-who'), end = v => { answer = v; dlg.close(); };
+    picture.setAttribute('aria-hidden', 'true'); box.style.setProperty('--shape', W / H); box.appendChild(picture);
+    bodies.slice().sort((a, b) => a.c[0] - b.c[0]).forEach((b, k) => {
+      const x0 = J.clamp(b.box.x, 0, W), y0 = J.clamp(b.box.y, 0, H), x1 = J.clamp(b.box.x + b.box.w, 0, W), y1 = J.clamp(b.box.y + b.box.h, 0, H), el = document.createElement('button');
+      el.type = 'button'; el.innerHTML = `<b>${k + 1}</b>`; Object.assign(el.style, { left: x0 / W * 100 + '%', top: y0 / H * 100 + '%', width: (x1 - x0) / W * 100 + '%', height: (y1 - y0) / H * 100 + '%', zIndex: 1000 - Math.round((x1 - x0) * (y1 - y0) / (W * H) * 900) });      // a small one stays reachable in front of a big one
+      el.addEventListener('click', () => end({ i: found.i, body: b, alone: false })); box.appendChild(el);
+    });
+    dlg.querySelector('[value=all]').addEventListener('click', () => end(null)); dlg.querySelector('[value=stop]').addEventListener('click', () => end(undefined));
+    dlg.addEventListener('close', () => { dlg.remove(); done(answer); });
+    document.body.appendChild(dlg); if (dlg.showModal) dlg.showModal(); else end(null);
+  });
+}
 async function loadPuppetVideo(f) {
   const my = ++PUP.seq.front; pause();
   try {
     puppetBusy(0, 'Đang chuẩn bị tách nền…');
-    const R = await fineMatte(); if (my !== PUP.seq.front) return;
-    const clip = await J.cutVideo(f, { R, small: S.mode === 'mobile', stop: () => my !== PUP.seq.front, onProgress: k => { if (my === PUP.seq.front) puppetBusy(k, k ? `Đang tách người… ${Math.round(k * 100)}%` : 'Đang chuẩn bị tách nền…'); } });
+    const stop = () => my !== PUP.seq.front;
+    await J.loadMatte(); if (stop()) return;
+    puppetBusy(0, 'Đang tìm người…');
+    let found = null, target = null;
+    try { found = await J.findPeopleInVideo(f, { stop }); } catch (e) { if (stop()) return; if (e.code !== 'model') throw e; console.warn('pose', e); }          // without skeletons: everybody, as they are
+    if (stop()) return;
+    if (found) target = found.bodies.length > 1 ? await choosePerson(found) : { i: found.i, body: found.bodies[0], alone: found.alone };
+    if (stop()) return;
+    if (target === undefined) { PUP.seq.front++; puppetBusy(null); return; }
+    puppetBusy(0, 'Đang chuẩn bị tách nền…');
+    const R = await fineMatte(); if (stop()) return;
+    const clip = await J.cutVideo(f, { R, target, small: S.mode === 'mobile', stop, onProgress: k => { if (my === PUP.seq.front) puppetBusy(k, k ? `Đang tách người… ${Math.round(k * 100)}%` : 'Đang chuẩn bị tách nền…'); } });
     if (my !== PUP.seq.front) return;
     puppetBusy(null);
     if (!clip) { toast('Không tìm thấy người trong video này'); return; }

@@ -364,7 +364,7 @@ function buildPuppetUI() {
       + chk('cut', '背景を自動で消す', '1色の背景はそのまま消し、物が写った写真は人だけを切り抜きます。動画はいつも人だけを切り抜きます')
       + `<div class="pup-fine" hidden>${chk('fine', 'きれいに切り抜く（時間がかかります）', '手足や輪郭まで、ていねいに切り抜きます。初めて使うときは約90MBを読み込みます')}</div>`
       + chk('outline', '紙の白いふちを付ける') + chk('stick', '棒を付ける')
-      + `</div><p class="note">人・動物・物など、どんな画像でも紙人形のように動かします。動画は最初の20秒から人だけを切り抜きます（音は使いません）。初めて切り抜くときは約26MBを読み込みます。画像も動画もこのブラウザの中だけで使われます。</p>`;
+      + `</div><p class="note">人・動物・物など、どんな画像でも紙人形のように動かします。動画は最初の20秒から人だけを切り抜きます（音は使いません）。何人か写っているときは、切り抜く人を選べます。初めて切り抜くときは約32MBを読み込みます。画像も動画もこのブラウザの中だけで使われます。</p>`;
   });
 }
 function syncPuppet() {
@@ -418,12 +418,40 @@ const needsPeople = f => { if (!f || !f.img || f.cut || !J.cleanPuppet(S.project
 const keepPuppet = async (side, f) => J.savePuppetFile(side, f.file, f.clip ? { clip: await J.packClip(f.clip) } : f.cut ? { cut: await new Promise(r => f.cut.toBlob(r, 'image/png')) } : {});
 const isVideoFile = f => /^video\//i.test(f.type || '') || /\.(mp4|webm|mov|m4v)$/i.test(f.name || '');
 /* a video: only its people are used */
+/* several people in the video: which one? → { i, body, alone }, null for everybody, undefined when cancelled */
+function choosePerson(found) {
+  const { picture, bodies } = found, W = picture.width, H = picture.height;
+  return new Promise(done => {
+    const dlg = document.createElement('dialog'); dlg.className = 'terms pup-pick';
+    dlg.innerHTML = '<h2>切り抜く人を選んでください</h2><p>選んだ人だけを追いかけて切り抜きます。ほかの人や背景は入りません。</p><div class="pup-who"></div><div class="terms-foot"><button type="button" class="ghost" value="stop">やめる</button><button type="button" value="all">全員を切り抜く</button></div>';
+    let answer; const box = dlg.querySelector('.pup-who'), end = v => { answer = v; dlg.close(); };
+    picture.setAttribute('aria-hidden', 'true'); box.style.setProperty('--shape', W / H); box.appendChild(picture);
+    bodies.slice().sort((a, b) => a.c[0] - b.c[0]).forEach((b, k) => {
+      const x0 = J.clamp(b.box.x, 0, W), y0 = J.clamp(b.box.y, 0, H), x1 = J.clamp(b.box.x + b.box.w, 0, W), y1 = J.clamp(b.box.y + b.box.h, 0, H), el = document.createElement('button');
+      el.type = 'button'; el.innerHTML = `<b>${k + 1}</b>`; Object.assign(el.style, { left: x0 / W * 100 + '%', top: y0 / H * 100 + '%', width: (x1 - x0) / W * 100 + '%', height: (y1 - y0) / H * 100 + '%', zIndex: 1000 - Math.round((x1 - x0) * (y1 - y0) / (W * H) * 900) });      // a small one stays reachable in front of a big one
+      el.addEventListener('click', () => end({ i: found.i, body: b, alone: false })); box.appendChild(el);
+    });
+    dlg.querySelector('[value=all]').addEventListener('click', () => end(null)); dlg.querySelector('[value=stop]').addEventListener('click', () => end(undefined));
+    dlg.addEventListener('close', () => { dlg.remove(); done(answer); });
+    document.body.appendChild(dlg); if (dlg.showModal) dlg.showModal(); else end(null);
+  });
+}
 async function loadPuppetVideo(f) {
   const my = ++PUP.seq.front; pause();
   try {
     puppetBusy(0, '切り抜きの準備中…');
-    const R = await fineMatte(); if (my !== PUP.seq.front) return;
-    const clip = await J.cutVideo(f, { R, small: S.mode === 'mobile', stop: () => my !== PUP.seq.front, onProgress: k => { if (my === PUP.seq.front) puppetBusy(k, k ? `人を切り抜いています… ${Math.round(k * 100)}%` : '切り抜きの準備中…'); } });
+    const stop = () => my !== PUP.seq.front;
+    await J.loadMatte(); if (stop()) return;
+    puppetBusy(0, '人を探しています…');
+    let found = null, target = null;
+    try { found = await J.findPeopleInVideo(f, { stop }); } catch (e) { if (stop()) return; if (e.code !== 'model') throw e; console.warn('pose', e); }          // without skeletons: everybody, as they are
+    if (stop()) return;
+    if (found) target = found.bodies.length > 1 ? await choosePerson(found) : { i: found.i, body: found.bodies[0], alone: found.alone };
+    if (stop()) return;
+    if (target === undefined) { PUP.seq.front++; puppetBusy(null); return; }
+    puppetBusy(0, '切り抜きの準備中…');
+    const R = await fineMatte(); if (stop()) return;
+    const clip = await J.cutVideo(f, { R, target, small: S.mode === 'mobile', stop, onProgress: k => { if (my === PUP.seq.front) puppetBusy(k, k ? `人を切り抜いています… ${Math.round(k * 100)}%` : '切り抜きの準備中…'); } });
     if (my !== PUP.seq.front) return;
     puppetBusy(null);
     if (!clip) { toast('この動画から人を見つけられませんでした'); return; }

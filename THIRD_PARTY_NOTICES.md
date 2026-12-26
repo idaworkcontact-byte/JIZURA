@@ -29,10 +29,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## MediaPipe Tasks Vision 0.10.21 and the selfie multiclass model (in `vendor/mediapipe/`)
+## MediaPipe Tasks Vision 0.10.21 with the selfie multiclass and pose landmarker (lite) models (in `vendor/mediapipe/`)
 
 `vision_bundle.mjs`, `wasm/vision_wasm_internal.js`, `wasm/vision_wasm_internal.wasm` (npm package `@mediapipe/tasks-vision`)
-and `selfie_multiclass_256x256.tflite` are loaded by the page when a person is cut out of a photo or a video.
+`selfie_multiclass_256x256.tflite` and `pose_landmarker_lite.task` are loaded by the page when a person is cut out of a photo or a video.
 The only change made to them: the source map reference at the end of `vision_bundle.mjs` was removed.
 Source: https://github.com/google-ai-edge/mediapipe — Copyright The MediaPipe Authors, licensed under the Apache License 2.0
 (full text in `vendor/mediapipe/LICENSE`).

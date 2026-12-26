@@ -402,6 +402,12 @@ button.small.primary { padding: 4px 12px; }
 .pup-host .pup-opts .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 10px; }
 .pup-host .field input[type=range] { width: 100%; accent-color: var(--amber); }
 .pup-host .note { margin-bottom: 0; }
+dialog.pup-pick { width: fit-content; min-width: min(360px, calc(100vw - 32px)); max-width: calc(100vw - 32px); }
+.pup-who { position: relative; width: min(560px, calc(100vw - 84px), calc((100vh - 290px) * var(--shape))); min-width: 150px; aspect-ratio: var(--shape); margin: 0 auto 16px; overflow: hidden; border-radius: var(--r); }
+.pup-who canvas { display: block; width: 100%; height: 100%; }
+.pup-who button { position: absolute; padding: 0; border: 2px solid var(--amber); border-radius: var(--r); background: transparent; cursor: pointer; }
+.pup-who button:hover, .pup-who button:focus-visible { background: rgba(255,255,255,0.22); border-width: 4px; }
+.pup-who b { position: absolute; left: 0; top: 0; min-width: 26px; padding: 3px 6px; background: var(--amber); color: #111; font-size: 15px; line-height: 1.2; text-align: center; }
 
 /* ================= スマホ mode (#app.is-mobile) =================
    one column: sticky header with おまかせ, the preview right under it, then folding sections */
