@@ -16,6 +16,19 @@ window.X = {
 };
 """
 CASES = [
+ ('reference video: a recorded clip changes colours and tempo, one step back undoes it', """async () => { const S = X.S, c = document.createElement('canvas'); c.width = 640; c.height = 360; const x = c.getContext('2d'), chunks = [];
+    const rec = new MediaRecorder(c.captureStream(30), { mimeType: 'video/webm' }); rec.ondataavailable = e => chunks.push(e.data);
+    let i = 0; const paint = () => { const n = Math.floor(i++ / 20); x.fillStyle = '#10307A'; x.fillRect(0, 0, 640, 360); x.fillStyle = '#FFE040'; x.fillRect(60 + n % 3 * 180, 60 + n % 2 * 140, 150, 90); };
+    paint(); rec.start(); for (let k = 0; k < 100; k++) { paint(); await X.wait(33); } await new Promise(r => { rec.onstop = r; rec.stop(); });
+    const before = S.project.style + JSON.stringify(S.project.colors), dt = new DataTransfer(); dt.items.add(new File(chunks, 'ref.webm', { type: 'video/webm' }));
+    const el = document.querySelector('.rv-file'); el.files = dt.files; X.fire(el, 'change'); for (let k = 0; k < 300 && !S.project.colors.ref; k++) await X.wait(100);
+    const C = S.project.colors, hue = h => J.toHsl(h)[0], ok = C.ref && Math.abs(hue(C.bg) - 222) < 14 && Math.abs(hue(C.fg) - 50) < 14 && S.plan.style.schemes.length === 1;
+    J.uiApi.pause(); X.$('btnPrev').click(); J.uiApi.pause(); return ok && S.project.style + JSON.stringify(S.project.colors) === before; }"""),
+ ('reference video: a file that is not a video is refused', """async () => { const S = X.S, b = JSON.stringify(S.project), dt = new DataTransfer(); dt.items.add(new File(['nope'], 'a.mp4', { type: 'video/mp4' }));
+    const el = document.querySelector('.rv-file'); el.files = dt.files; X.fire(el, 'change'); await X.wait(800); return !document.querySelector('.rv-file').disabled && JSON.stringify(S.project) === b && !X.$('toast').hidden; }"""),
+ ('reference video: locked lines, lyrics and line times are left alone', """async () => { const S = X.S, P = S.project; P.overrides = { 1: { lock: true } }; P.timing.lineTimes = { 1: 5 }; J.uiApi.replan(); const lock = JSON.stringify(P.overrides[1]);
+    const prof = { v: 1, aspect: 1.78, shot: 0.5, scenes: [{ bg: '#101010', fg: '#FFFFFF', share: 1 }], places: [], enters: [], hold: 12 }, r = J.followReference(P, prof);
+    return JSON.stringify(r.overrides[1]) === lock && !('lyrics' in r) && !('timing' in r) && J.followReference(P, { v: 1, scenes: [{ bg: 'red', fg: '<b>' }] }) === null; }"""),
  ('undo: typed cut time', """async () => { const S = X.S, i = document.querySelector('.cut-time'); i.value = '1.11'; X.fire(i, 'change');
     const a = !!S.project.overrides[0].cutTime; X.key('KeyZ', { ctrlKey: true }); return a && !(S.project.overrides[0] || {}).cutTime; }"""),
  ('undo: clearing the hand-set times', """async () => { const S = X.S; S.project.timing.lineTimes = { 0: 1, 1: 4 }; J.uiApi.replan(); X.$('btnResetTimes').click();

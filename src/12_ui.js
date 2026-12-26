@@ -415,6 +415,80 @@ function bindPuppet() {
   document.querySelectorAll('[data-pup]').forEach(el => el.addEventListener(el.type === 'range' ? 'input' : 'change', () => setPuppet(el.dataset.pup, el.type === 'checkbox' ? el.checked : el.type === 'range' ? +el.value / 100 : el.value)));
 }
 
+/* ---------------- 参考動画に寄せる: read a video's editing style and set the project up like it (src/08c, 08e) ---------------- */
+const RV = { name: '', prof: null, job: null, take: Object.assign({}, J.REF_TAKE) }, RV_KEY = 'jizura.reference';
+function buildReferenceUI() {
+  const chk = (k, label) => `<label class="check"><input type="checkbox" data-rv="${k}"><span>${label}</span></label>`;
+  document.querySelectorAll('.rv-host').forEach(h => {
+    h.innerHTML = `<h3>参考動画に寄せる</h3><div class="row rv-pick"><label class="file small">参考動画を選ぶ<input type="file" accept="video/*" class="rv-file"></label><span class="rv-name muted mono"></span><button type="button" class="ghost small rv-clear" aria-label="参考動画の読み取り結果を消す">✕</button></div>`
+      + `<div class="rv-run" hidden><div class="progress"><i class="rv-bar"></i></div><div class="row rv-state"><span class="rv-pct muted mono"></span><button type="button" class="ghost small rv-stop">読み取りをやめる</button></div></div>`
+      + `<div class="rv-done" hidden><div class="now rv-found"></div><div class="rv-take">${chk('colour', '色を寄せる')}${chk('letters', '文字の置き方と書体を寄せる')}${chk('motion', '動きと仕上げを寄せる')}${chk('tempo', '切り替えの速さを寄せる')}</div>`
+      + `<button type="button" class="primary rv-go">この動画に寄せて作り直す</button></div>`
+      + `<p class="note">手持ちの動画ファイルから、色・文字の置き方・動き・切り替えの速さを読み取り、字面にある部品で近い見た目にします。まったく同じ動画にはなりません。動画はこのブラウザの中だけで使われます。</p>`;
+  });
+}
+function referenceFound(p) {
+  const row = (k, v) => `<div class="now-row"><span class="k">${k}</span><span class="v">${v}</span></div>`, F = J.refFx(p), face = J.refFace(p);
+  const cols = [...new Set(p.scenes.flatMap(s => [s.bg, s.fg, s.accent]).filter(Boolean))].slice(0, 7);
+  const level = v => (v < 0.34 ? '控えめ' : v < 0.67 ? 'ふつう' : '強め');
+  const size = p.places.length ? p.places.map(v => v[5]).sort((a, b) => a - b)[p.places.length >> 1] : null;
+  return (p.crop ? row('見た範囲', '画面録画の中の動画部分だけ') : '') + row('見つけた色', `<span class="swatches">${swatchHTML(cols)}</span>`)
+    + row('切り替え', `約 ${p.shot.toFixed(1)} 秒ごと`)
+    + row('文字の形', face ? (/^mincho/.test(face) ? '明朝系' : 'ゴシック系') : '読み取れませんでした')
+    + row('文字の大きさ', size == null ? '読み取れませんでした' : size < 0.1 ? '小さめ' : size < 0.22 ? '中くらい' : '大きめ')
+    + row('動き', level(F.motion)) + row('色ズレ', level(F.chroma)) + row('ざらつき', level(F.texture)) + (p.photo > 0.4 ? row('実写の場面', '色と速さだけ反映します') : '');
+}
+function syncReference() {
+  const all = (q, f) => document.querySelectorAll('.rv-host ' + q).forEach(f), busy = !!RV.job;
+  all('.rv-name', el => { el.textContent = RV.name; el.title = RV.name; });
+  all('.rv-clear', el => { el.hidden = busy || !RV.prof; });
+  all('.rv-run', el => { el.hidden = !busy; });
+  all('.rv-done', el => { el.hidden = busy || !RV.prof; });
+  all('.rv-file', el => { el.disabled = busy; });
+  all('.rv-found', el => { el.innerHTML = RV.prof ? referenceFound(RV.prof) : ''; });
+  all('[data-rv]', el => { el.checked = !!RV.take[el.dataset.rv]; });
+  all('.rv-go', el => { el.disabled = !Object.values(RV.take).some(Boolean); });
+}
+async function loadReference(f) {
+  if (!f || S.exporting || S.tap || RV.job) return;
+  pause();
+  const job = RV.job = new AbortController(), was = RV.name; RV.name = f.name || '';
+  const show = p => document.querySelectorAll('.rv-host').forEach(h => { h.querySelector('.rv-bar').style.width = (p * 100).toFixed(1) + '%'; h.querySelector('.rv-pct').textContent = Math.round(p * 100) + '%'; });
+  show(0); syncReference();
+  let prof = null, err = null;
+  try { prof = await J.scanReference(f, { onProgress: show, signal: job.signal }); } catch (e) { err = e; }
+  RV.job = null;
+  if (!prof) {
+    RV.name = was; syncReference();
+    const why = err && err.ref;
+    toast(why === J.REF_ERR.stop ? '読み取りをやめました' : why === J.REF_ERR.short ? '動画が短すぎます。1.5秒以上の動画で試してください' : 'この動画は読み込めませんでした。MP4（H.264）で試してください');
+    return;
+  }
+  RV.prof = prof; saveReference(); syncReference(); followReference();
+}
+function followReference() {
+  if (!RV.prof || S.exporting || S.tap) return;
+  const keepE = lockedEnabled(), keepP = lockedParams(), r = J.followReference(S.project, RV.prof, { take: RV.take, audio: audioLike() });
+  if (!r) return;
+  remember();
+  Object.assign(S.project, r);
+  restoreEnabled(keepE); restoreParams(keepP);
+  fontKey = ''; syncUI(); replan(); commit();
+  toast('参考動画に寄せました（◀ で前の案に戻せます）', r.colors ? [r.colors.bg, r.colors.fg, r.colors.accent] : null);
+  restartPreview();
+}
+function saveReference() { try { if (RV.prof) localStorage.setItem(RV_KEY, JSON.stringify({ name: RV.name, prof: RV.prof, take: RV.take })); else localStorage.removeItem(RV_KEY); } catch (e) {} }
+function bindReference() {
+  try { const o = JSON.parse(localStorage.getItem(RV_KEY) || 'null'); if (o && (RV.prof = J.cleanReference(o.prof))) { RV.name = String(o.name || '').slice(0, 200); for (const k of Object.keys(RV.take)) if (o.take && o.take[k] === false) RV.take[k] = false; } } catch (e) {}
+  buildReferenceUI(); syncReference();
+  const all = (q, ev, f) => document.querySelectorAll('.rv-host ' + q).forEach(el => el.addEventListener(ev, () => f(el)));
+  all('.rv-file', 'change', el => { const f = el.files && el.files[0]; el.value = ''; loadReference(f); });
+  all('.rv-stop', 'click', () => { if (RV.job) RV.job.abort(); });
+  all('.rv-clear', 'click', () => { RV.prof = null; RV.name = ''; saveReference(); syncReference(); });
+  all('[data-rv]', 'change', el => { RV.take[el.dataset.rv] = el.checked; saveReference(); syncReference(); });
+  all('.rv-go', 'click', followReference);
+}
+
 // preview only: dotted outline of the centre that 中央を空ける keeps free (never in exports)
 function drawCenterGuide(ctx, k) {
   const P = S.plan, z = P.zones; if (!z) return;
@@ -2423,7 +2497,7 @@ function bind() {
   });
   window.addEventListener('resize', () => { sizeViewport(); drawTimeline(); });
   if (window.ResizeObserver) new ResizeObserver(() => { sizeViewport(); drawTimeline(); }).observe($('viewport'));
-  bindPuppet();
+  bindReference(); bindPuppet();
   bindFollow();
   bindDrop();
 }

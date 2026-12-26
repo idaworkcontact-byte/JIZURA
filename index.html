@@ -420,6 +420,13 @@ button.small.primary { padding: 4px 12px; }
 .ref-box .ref-mode { width: auto; padding: 3px 6px; font-size: 12px; }
 .ref-box .ref-alpha { width: 72px; }
 
+.rv-host .rv-name { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
+.rv-host .row { gap: 6px; }
+.rv-host .rv-state { justify-content: space-between; margin-top: 6px; }
+.rv-host .rv-run, .rv-host .rv-done { margin-top: 10px; }
+.rv-host .rv-take { margin: 10px 0 4px; }
+.rv-host .rv-go { width: 100%; }
+
 .pup-host .pup-name { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
 .pup-host .row { gap: 6px; margin-bottom: 8px; }
 .pup-host .pup-opts .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 10px; }
@@ -681,6 +688,7 @@ button.small.primary { padding: 4px 12px; }
             <button id="eCut" title="レイアウトと動きの組み合わせだけ">構成</button>
           </div>
         </div>
+        <div class="easy-sec rv-host"></div>
         <div class="easy-sec pup-host"></div>
         <div class="easy-sec">
           <h3>書き出し</h3>
@@ -724,6 +732,7 @@ button.small.primary { padding: 4px 12px; }
 
       <div class="tabpane" data-pane="style">
         <div id="styleGrid" class="style-grid"></div>
+        <div class="rv-host"></div>
         <h3>フォントの役割</h3>
         <div id="fontRoles"></div>
         <div class="row" style="margin-top:8px">
@@ -2073,6 +2082,15 @@ J.resolveStyle = (project) => {
   const ov = project.colors || {};
   // base colours (background / text) replace the main scheme only
   if (ov.enabled) st.schemes[0] = Object.assign({}, st.schemes[0], pickDefined(ov, ['bg', 'fg', 'sub']));
+  // 参考動画の配色: the scenes of the reference (bg / fg, bg2 / fg2 …) are all the schemes there are
+  if (ov.enabled && ov.ref && ov.bg && ov.fg) {
+    const base = st.schemes[0], tex = st.schemes.some(s => s.paper);
+    st.schemes = ['', '2', '3', '4'].filter(n => ov['bg' + n] && ov['fg' + n]).map(n => {
+      const bg = ov['bg' + n], fg = ov['fg' + n], o = Object.assign({}, base, { bg, fg, sub: n ? J.mix(fg, bg, 0.32) : ov.sub || J.mix(fg, bg, 0.32), accent2: J.fitContrast(ov.ghostB || fg, bg, 2.4), accent: J.fitContrast(ov.accent || fg, bg, 2.4), ink: fg, dim: J.mix(bg, fg, 0.1) });
+      delete o.swap; delete o.grad; if (tex) o.paper = true;
+      return o;
+    });
+  }
   // accent + chromatic ghost colours apply to every scheme; accent is re-lit per background for contrast
   if (ov.accentOn) {
     st.schemes = st.schemes.map(s => {
@@ -4907,6 +4925,499 @@ J.omakase = (project, rnd = Math.random, themeId = null) => {
   for (const [i, o] of Object.entries(project.overrides || {})) if (o.lock) overrides[i] = o; else if (o.cutTime) overrides[i] = { cutTime: o.cutTime };   // cut times are timing, not the look
   return Object.assign({ mood, style, fx, enabled, fonts, colors, overrides, seed: Math.floor(rnd() * 1e9) }, switches);
 };
+})();
+
+/* ============================================================
+   JIZURA — 参考動画に寄せる (follow a reference video), part 1: what the video looks like
+   Everything here runs on small copies of the frames inside the page; the video is never sent anywhere.
+   J.scanReference(file) -> profile (plain numbers and colours: no picture, sound or words of the video are kept)
+     tempo   length of a shot, share of very short ones      colour  background / text / accent of the main scenes
+     layout  where the letters sit and how big they are      enter   how they come in during the first half second
+     look    movement, colour fringe, grain, flashes, frames held, stroke weight and contrast of the letters
+   ============================================================ */
+(() => {
+'use strict';
+const clamp = J.clamp;
+const RATE = 10, LOW = 128, STILL = 960;                    // samples per second / long side of the two frame sizes
+const cdist = (a, b) => Math.sqrt((a[0] - b[0]) ** 2 * 0.9 + (a[1] - b[1]) ** 2 * 1.3 + (a[2] - b[2]) ** 2 * 0.8);
+const median = a => { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+const upper = a => (a.length ? [...a].sort((x, y) => x - y)[Math.floor((a.length - 1) * 0.7)] : 0);      // outlined and small letters read too thin
+const mean = a => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
+
+/* the flat colour a frame is built on, and how much of the frame it covers */
+function bgOf(px, w, h) {
+  const bins = new Uint32Array(4096), mx = w * 0.1, my = h * 0.1;
+  for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i += 4) bins[(px[i] >> 4) << 8 | (px[i + 1] >> 4) << 4 | px[i + 2] >> 4] += x < mx || y < my || x >= w - mx || y >= h - my ? 2 : 1;
+  let top = 0; for (let k = 1; k < 4096; k++) if (bins[k] > bins[top]) top = k;
+  let c = [(top >> 8) * 16 + 8, (top >> 4 & 15) * 16 + 8, (top & 15) * 16 + 8], n = 0;
+  for (let pass = 0; pass < 2; pass++) {
+    let r = 0, g = 0, b = 0; n = 0;
+    for (let i = 0; i < w * h * 4; i += 4) if (cdist([px[i], px[i + 1], px[i + 2]], c) < 34) { r += px[i]; g += px[i + 1]; b += px[i + 2]; n++; }
+    if (n) c = [r / n, g / n, b / n];
+  }
+  return { c, share: n / (w * h) };
+}
+/* 0..255 per pixel: how far it is from that colour */
+function inkOf(px, w, h, bg) {
+  const o = new Uint8Array(w * h);
+  for (let k = 0, i = 0; k < o.length; k++, i += 4) { const d = cdist([px[i], px[i + 1], px[i + 2]], bg); o[k] = d < 26 ? 0 : Math.min(255, (d - 26) * 1.5); }
+  return o;
+}
+/* a small frame, ready to be compared */
+J.refFrame = (img, t) => {
+  const { data: px, width: w, height: h } = img, bg = bgOf(px, w, h), ink = inkOf(px, w, h, bg.c);
+  let sum = 0, lum = 0; for (let k = 0, i = 0; k < ink.length; k++, i += 4) { sum += ink[k]; lum += px[i] * 0.2126 + px[i + 1] * 0.7152 + px[i + 2] * 0.0722; }
+  return { t, w, h, px, bg: bg.c, share: bg.share, ink, amount: sum / 255 / ink.length, lum: lum / 255 / ink.length };
+};
+const isFlat = f => f.share > 0.34;
+/* the drawing in 4 px cells: movement is read from this, so thin letters do not look more restless than heavy ones */
+function coarse(f) {
+  if (f.cells) return f.cells;
+  const W = Math.ceil(f.w / 4), o = new Float32Array(W * Math.ceil(f.h / 4));
+  for (let y = 0, k = 0; y < f.h; y++) for (let x = 0; x < f.w; x++, k++) o[(y >> 2) * W + (x >> 2)] += f.ink[k];
+  return (f.cells = o);
+}
+function shift(A, B) {
+  const a = coarse(A), b = coarse(B); let lo = 0, hi = 0; for (let k = 0; k < a.length; k++) { lo += Math.min(a[k], b[k]); hi += Math.max(a[k], b[k]); }
+  return hi < A.ink.length * 255 * 0.0025 ? 0 : 1 - lo / hi;
+}
+/* overlap of the drawn parts of two frames (1 = same) */
+function overlap(A, B) {
+  let lo = 0, hi = 0; for (let k = 0; k < A.ink.length; k++) { const a = A.ink[k], b = B.ink[k]; if (a < b) { lo += a; hi += b; } else { lo += b; hi += a; } }
+  return hi < A.ink.length * 255 * 0.0025 ? 1 : lo / hi;
+}
+function pixelDiff(A, B) { let s = 0; for (let i = 0; i < A.px.length; i += 4) s += Math.abs(A.px[i] - B.px[i]) + Math.abs(A.px[i + 1] - B.px[i + 1]) + Math.abs(A.px[i + 2] - B.px[i + 2]); return s / (A.px.length / 4) / 765; }
+const step = (A, B) => (isFlat(A) && isFlat(B) ? Math.max(clamp(cdist(A.bg, B.bg) / 110), 1 - overlap(A, B)) : clamp(pixelDiff(A, B) * 4.5));
+
+/* shot boundaries: places where the picture two samples back has nothing to do with the one coming up,
+   and more so than the picture around them (letters that keep moving do not count as cuts) */
+J.refShots = frames => {
+  const n = frames.length, shots = [];
+  if (n < 4) return n ? [{ a: 0, b: n }] : [];
+  const near = [0], far = [0];
+  for (let i = 1; i < n; i++) { near.push(step(frames[i - 1], frames[i])); far.push(step(frames[Math.max(0, i - 2)], frames[Math.min(n - 1, i + 1)])); }
+  const score = near.map((d, i) => d * 0.6 + far[i] * 0.4), cuts = [0];
+  for (let i = 2; i < n - 1; i++) {
+    if (score[i] < 0.42 || score[i] < score[i - 1] || score[i] <= score[i + 1] || (i > 1 && score[i] < score[i - 2])) continue;
+    const around = []; for (let k = Math.max(1, i - 7); k <= Math.min(n - 1, i + 7); k++) if (Math.abs(k - i) > 1) around.push(score[k]);
+    if (score[i] < median(around) + 0.16) continue;
+    if (i - cuts[cuts.length - 1] < 3) { if (cuts.length > 1 && score[i] > score[cuts[cuts.length - 1]]) cuts[cuts.length - 1] = i; continue; }
+    cuts.push(i);
+  }
+  cuts.forEach((a, k) => shots.push({ a, b: k + 1 < cuts.length ? cuts[k + 1] : n }));
+  return shots;
+};
+
+/* connected parts of a mask after thickening it by r pixels */
+function parts(mask, w, h, r) {
+  let m = mask;
+  if (r > 0) {
+    const t = new Uint8Array(w * h); m = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0, last = -1e9; x < w; x++) { if (mask[y * w + x]) { last = x; for (let q = Math.max(0, x - r); q <= x; q++) t[y * w + q] = 1; } else if (x - last <= r) t[y * w + x] = 1; }
+    for (let x = 0; x < w; x++) for (let y = 0, last = -1e9; y < h; y++) { if (t[y * w + x]) { last = y; for (let q = Math.max(0, y - r); q <= y; q++) m[q * w + x] = 1; } else if (y - last <= r) m[y * w + x] = 1; }
+  }
+  const seen = new Uint8Array(w * h), st = new Int32Array(w * h), out = [];
+  for (let s = 0; s < w * h; s++) {
+    if (!m[s] || seen[s]) continue;
+    let top = 0, x0 = w, x1 = 0, y0 = h, y1 = 0, area = 0; st[top++] = s; seen[s] = 1;
+    while (top) {
+      const p = st[--top], x = p % w, y = (p - x) / w;
+      if (mask[p]) { area++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      if (x > 0 && m[p - 1] && !seen[p - 1]) { seen[p - 1] = 1; st[top++] = p - 1; }
+      if (x < w - 1 && m[p + 1] && !seen[p + 1]) { seen[p + 1] = 1; st[top++] = p + 1; }
+      if (y > 0 && m[p - w] && !seen[p - w]) { seen[p - w] = 1; st[top++] = p - w; }
+      if (y < h - 1 && m[p + w] && !seen[p + w]) { seen[p + w] = 1; st[top++] = p + w; }
+    }
+    if (area) out.push({ x0, x1, y0, y1, w: x1 - x0 + 1, h: y1 - y0 + 1, area });
+  }
+  return out;
+}
+const wmedian = (list, val, wt) => { const s = [...list].sort((a, b) => val(a) - val(b)), tot = s.reduce((a, x) => a + wt(x), 0); let acc = 0; for (const x of s) { acc += wt(x); if (acc >= tot / 2) return val(x); } return 0; };
+
+/* one settled frame at reading size: where the letters are, how big, how heavy, and the finish on top of them.
+   place = [amount, width, height, centre x, centre y, letter size, number of groups, upright], each 0..1 */
+J.refStill = img => {
+  const { data: px, width: w, height: h } = img, bg = bgOf(px, w, h), ink = inkOf(px, w, h, bg.c), side = Math.min(w, h);
+  const mask = new Uint8Array(w * h); let n = 0;
+  for (let k = 0; k < mask.length; k++) if (ink[k] > 90) { mask[k] = 1; n++; }
+  const out = { bg: bg.c, share: bg.share, cover: n / mask.length, place: null, face: null, colours: colours(px, ink, bg.c), fringe: 0, grain: grain(px, w, h, bg.c) };
+  const main = out.colours.find(o => J.contrast(hexOf(o.c), hexOf(bg.c)) >= 3);
+  out.fringe = fringe(px, w, h, ink, bg.c, main && main.c);
+  // letters on a plain ground, not footage that happens to have a large dark or bright area
+  const solid = out.colours.slice(0, 2).reduce((a, o) => a + o.n, 0);
+  if (bg.share < 0.34 || (bg.share < 0.72 && solid < 0.6) || n < mask.length * 0.002) return out;
+  const col = new Float64Array(w), row = new Float64Array(h);
+  for (let y = 0, k = 0; y < h; y++) for (let x = 0; x < w; x++, k++) if (mask[k]) { col[x]++; row[y]++; }
+  const span = a => { let acc = 0, lo = 0, hi = a.length - 1; for (let i = 0; i < a.length; i++) { acc += a[i]; if (acc < n * 0.02) lo = i; if (acc < n * 0.98) hi = i; } return [lo / a.length, hi / a.length]; };
+  const [x0, x1] = span(col), [y0, y1] = span(row);
+  const fine = parts(mask, w, h, Math.max(1, Math.round(side * 0.006))).filter(p => p.area > side * side * 0.00006);
+  if (!fine.length) return out;
+  const wide = parts(mask, w, h, Math.max(2, Math.round(side * 0.022))), size = wmedian(fine, p => Math.min(p.w, p.h), p => p.area);
+  const upright = wide.reduce((a, p) => a + Math.log2(p.h / p.w) * p.area, 0) / wide.reduce((a, p) => a + p.area, 0);
+  out.place = [Math.sqrt(out.cover), x1 - x0, y1 - y0, (x0 + x1) / 2, (y0 + y1) / 2, size / side, Math.log2(fine.length) / 8, 0.5 + upright / 6].map(v => +clamp(v).toFixed(3));
+  out.small = fine.filter(p => Math.min(p.w, p.h) < size * 0.4).length;
+  if (out.colours[0] && out.colours[0].n > 0.4) out.face = strokes(mask, w, h, fine, side * 0.09);   // letters filled with a picture have no clean edges
+  return out;
+};
+/* stroke widths of the big letters: { weight: upright stroke / letter size, contrast: upright / thin level stroke — over 2 for mincho } */
+function strokes(mask, w, h, all, least) {
+  // single letters only: about as wide as high and neither hollow nor solid (plates, frames and joined words are not)
+  const list = all.filter(p => p.w < p.h * 1.7 && p.h < p.w * 1.7 && Math.max(p.w, p.h) > least && p.area > p.w * p.h * 0.12 && p.area < p.w * p.h * 0.68);
+  if (list.length < 2) return null;
+  const size = median(list.map(p => Math.max(p.w, p.h))), hor = [], ver = [], max = size * 0.45;
+  for (const p of list) {
+    for (let y = p.y0; y <= p.y1; y += 2) for (let x = p.x0, run = 0; x <= p.x1 + 1; x++) { if (x <= p.x1 && mask[y * w + x]) run++; else { if (run > 1 && run < max) hor.push(run); run = 0; } }
+    for (let x = p.x0; x <= p.x1; x += 2) for (let y = p.y0, run = 0; y <= p.y1 + 1; y++) { if (y <= p.y1 && mask[y * w + x]) run++; else { if (run > 1 && run < max) ver.push(run); run = 0; } }
+  }
+  if (hor.length < 60 || ver.length < 60) return null;
+  const q = (a, f) => { const s = a.sort((x, y) => x - y); return s[Math.floor(s.length * f)]; };
+  return { weight: +(q(hor, 0.35) / size).toFixed(3), contrast: +(q(hor, 0.5) / q(ver, 0.25)).toFixed(3) };
+}
+/* the colours drawn on the background, largest first; anti-aliased edges fall in with their neighbours */
+function colours(px, ink, bg) {
+  const bins = new Map(); let tot = 0;
+  for (let k = 0, i = 0; k < ink.length; k++, i += 4) if (ink[k] > 60) { const q = (px[i] >> 5) << 6 | (px[i + 1] >> 5) << 3 | px[i + 2] >> 5; let e = bins.get(q); if (!e) bins.set(q, e = [0, 0, 0, 0]); e[0] += px[i]; e[1] += px[i + 1]; e[2] += px[i + 2]; e[3]++; tot++; }
+  const out = [];
+  for (const e of [...bins.values()].sort((a, b) => b[3] - a[3])) {
+    const c = [e[0] / e[3], e[1] / e[3], e[2] / e[3]], near = out.find(o => cdist(o.c, c) < 46);
+    if (near) near.n += e[3]; else out.push({ c, n: e[3] });
+  }
+  return out.map(o => ({ c: o.c.map(Math.round), n: o.n / Math.max(1, tot) })).filter(o => o.n > 0.012).sort((a, b) => b.n - a.n).slice(0, 8);
+}
+/* colour fringe: right beside the letters, the share of pixels whose colour is no blend of the letters and the background */
+function fringe(px, w, h, ink, bg, fg) {
+  if (!fg) return 0;
+  const ax = [fg[0] - bg[0], fg[1] - bg[1], fg[2] - bg[2]], len2 = ax[0] ** 2 + ax[1] ** 2 + ax[2] ** 2; if (len2 < 6000) return 0;
+  const isFg = i => cdist([px[i], px[i + 1], px[i + 2]], fg) < 40, R = Math.max(2, Math.round(w / 160)); let off = 0, n = 0;
+  for (let y = 0; y < h; y += 2) for (let x = R; x < w - R; x++) {
+    const k = y * w + x, i = k * 4; if (!isFg(i)) continue;
+    for (const d of [-1, 1]) {
+      if (isFg(i + d * 4)) continue;                          // only at the edge of a letter, looking outwards
+      n++;
+      for (let q = 1; q <= R; q++) {
+        const j = i + d * q * 4, v = [px[j] - bg[0], px[j + 1] - bg[1], px[j + 2] - bg[2]], t = clamp((v[0] * ax[0] + v[1] * ax[1] + v[2] * ax[2]) / len2);
+        if (Math.hypot(v[0] - ax[0] * t, v[1] - ax[1] * t, v[2] - ax[2] * t) > 58) { off++; break; }
+      }
+    }
+  }
+  return n > 80 ? +(off / n).toFixed(3) : 0;
+}
+/* fine noise on the flat background */
+function grain(px, w, h, bg) {
+  let s = 0, n = 0; const L = i => px[i] * 0.3 + px[i + 1] * 0.6 + px[i + 2] * 0.1;
+  for (let y = 1; y < h - 1; y += 2) for (let x = 1; x < w - 1; x += 2) {
+    const i = (y * w + x) * 4; if (cdist([px[i], px[i + 1], px[i + 2]], bg) > 24) continue;
+    const e = L(i) * 2 - (L(i - 4) + L(i + 4) + L(i - w * 4) + L(i + w * 4)) / 2; s += Math.abs(e); n++;
+  }
+  return n > 200 ? +(s / n / 2).toFixed(3) : 0;
+}
+
+/* how the drawing of a shot comes in, against the frame it settles to: amount and overlap at 0.1 … 0.4 s,
+   then the sideways / upward offset of its centre at the first of them. All 0..1 */
+J.refEnter = (frames, settled) => {
+  const S = settled, cen = f => { let x = 0, y = 0, n = 0; for (let k = 0; k < f.ink.length; k++) { const v = f.ink[k]; if (v) { n += v; x += v * (k % f.w); y += v * Math.floor(k / f.w); } } return n ? [x / n / f.w, y / n / f.h] : null; };
+  if (S.amount < 0.004) return null;
+  const v = [], c0 = cen(S), at = frames.slice(0, 4); while (at.length < 4) at.push(S);
+  for (const f of at) v.push(clamp(f.amount / S.amount / 2), overlap(f, S));
+  const c1 = at.map(cen).find(Boolean) || c0;
+  v.push(clamp(0.5 + (c1[0] - c0[0])), clamp(0.5 + (c1[1] - c0[1])));
+  return v.map(x => +x.toFixed(3));
+};
+
+/* small frames (in order, RATE per second) + a few reading-size frames -> profile */
+J.refProfile = ({ windows, stills, hold, duration, width, height, crop }) => {
+  const shots = []; let flashes = 0, secs = 0, turns = 0, pairs = 0; const moves = [];
+  for (const fr of windows) {
+    secs += fr.length / RATE;
+    const ss = J.refShots(fr);
+    for (let i = 1; i < fr.length - 2; i++) if (fr[i].lum > 0.55 && fr[i].lum > fr[i - 1].lum + 0.3 && Math.min(fr[i + 1].lum, fr[i + 2].lum) < fr[i].lum - 0.3) flashes++;
+    ss.forEach((s, k) => {
+      const mid = fr[Math.min(s.b - 1, s.a + Math.max(1, Math.round((s.b - s.a) * 0.6)))];
+      const o = { len: (s.b - s.a) / RATE, whole: k > 0 && k < ss.length - 1, frame: mid, enter: k > 0 && s.b - s.a >= 6 && isFlat(mid) ? J.refEnter(fr.slice(s.a, s.a + 4), mid) : null };
+      for (let i = s.a + 4; i < s.b - 3; i++) moves.push(isFlat(fr[i]) && isFlat(fr[i - 1]) ? shift(fr[i - 1], fr[i]) : clamp(pixelDiff(fr[i - 1], fr[i]) * 4.5));
+      if (k > 0) { pairs++; if (cdist(shots[shots.length - 1].frame.bg, mid.bg) > 60) turns++; }
+      shots.push(o);
+    });
+  }
+  const whole = shots.filter(s => s.whole), used = whole.length >= 3 ? whole : shots;
+  const lens = used.map(s => s.len);
+  // with footage in between, the scenes with letters on a plain ground say more
+  const flat = stills.filter(s => s.place), faces = stills.map(s => s.face).filter(f => f && f.weight > 0.045);
+  return J.cleanReference({
+    v: 1, duration, aspect: width / height, crop: !!crop, cuts: shots.length, secs,
+    shot: median(lens), quick: lens.filter(l => l < 0.5).length / Math.max(1, lens.length),
+    photo: stills.length ? 1 - flat.length / stills.length : shots.filter(s => !isFlat(s.frame)).length / Math.max(1, shots.length),
+    scenes: scenesOf(flat.length > 1 ? flat : stills), turn: pairs ? turns / pairs : 0,
+    places: flat.map(s => s.place), enters: shots.map(s => s.enter).filter(Boolean),
+    move: mean(moves), flash: flashes / Math.max(1, secs) * 60, hold,
+    fringe: mean(flat.map(s => s.fringe)), grain: median(stills.map(s => s.grain)), small: flat.length ? median(flat.map(s => s.small || 0)) : 0,
+    weight: upper(faces.map(f => f.weight)), contrast: median(faces.map(f => f.contrast)),
+  });
+};
+const hexOf = c => J.toHex(c[0], c[1], c[2]);
+const chroma = c => Math.max(...c) - Math.min(...c);
+/* up to four backgrounds with the text and accent colours seen on them, most used first */
+function scenesOf(stills) {
+  const G = [];
+  for (const s of stills) {
+    let g = G.find(x => cdist(x.bg, s.bg) < 44); if (!g) G.push(g = { bg: s.bg, n: 0, cols: [] });
+    g.n++;
+    for (const k of s.colours) { const e = g.cols.find(o => cdist(o.c, k.c) < 46); if (e) e.n += k.n; else g.cols.push({ c: k.c, n: k.n }); }
+  }
+  return G.sort((a, b) => b.n - a.n).slice(0, 4).map(g => {
+    const bg = hexOf(g.bg), cols = g.cols.sort((a, b) => b.n - a.n), read = cols.filter(o => J.contrast(hexOf(o.c), bg) >= 3);
+    // letters filled with many colours (a picture inside them) come down to the one that stands out most
+    const all = read.reduce((a, o) => a + o.n, 0), strong = read.filter(o => o.n > all * 0.06).sort((a, b) => J.contrast(hexOf(b.c), bg) - J.contrast(hexOf(a.c), bg));
+    const fg = (read[0] && read[0].n < all * 0.35 ? strong[0] : read[0]) || { c: J.lum(bg) < 0.5 ? [245, 245, 245] : [16, 16, 18] };
+    const vivid = cols.filter(o => cdist(o.c, fg.c) > 90 && cdist(o.c, g.bg) > 70 && chroma(o.c) > 70).sort((a, b) => b.n * chroma(b.c) - a.n * chroma(a.c));
+    const second = vivid.find(o => cdist(o.c, vivid[0].c) > 90);
+    return { bg, fg: hexOf(fg.c), accent: vivid[0] ? hexOf(vivid[0].c) : chroma(fg.c) > 110 ? hexOf(fg.c) : null, accent2: second ? hexOf(second.c) : null, share: +(g.n / stills.length).toFixed(3) };
+  });
+}
+/* a profile comes back from this browser's storage: keep only numbers and colours in range */
+J.cleanReference = p => {
+  if (!p || typeof p !== 'object' || p.v !== 1) return null;
+  const num = (v, a, b, d = 0) => (Number.isFinite(+v) && v != null ? clamp(+v, a, b) : d), hex = c => (/^#[0-9a-f]{6}$/i.test(c || '') ? c.toUpperCase() : null);
+  const vecs = (list, n) => (Array.isArray(list) ? list : []).filter(v => Array.isArray(v) && v.length === n && v.every(x => Number.isFinite(x))).slice(0, 60).map(v => v.map(x => clamp(x)));
+  const scenes = (Array.isArray(p.scenes) ? p.scenes : []).slice(0, 4).map(s => ({ bg: hex(s && s.bg), fg: hex(s && s.fg), accent: hex(s && s.accent), accent2: hex(s && s.accent2), share: num(s && s.share, 0, 1) })).filter(s => s.bg && s.fg);
+  if (!scenes.length) return null;
+  return { v: 1, duration: num(p.duration, 0, 1e6), aspect: num(p.aspect, 0.2, 5, 16 / 9), crop: p.crop === true, cuts: num(p.cuts, 0, 1e4), secs: num(p.secs, 0, 1e4), shot: num(p.shot, 0.1, 60, 2), quick: num(p.quick, 0, 1), photo: num(p.photo, 0, 1),
+    scenes, turn: num(p.turn, 0, 1), places: vecs(p.places, 8), enters: vecs(p.enters, 10), move: num(p.move, 0, 1), flash: num(p.flash, 0, 600), hold: [0, 8, 12].includes(p.hold) ? p.hold : null,
+    fringe: num(p.fringe, 0, 1), grain: num(p.grain, 0, 50), small: num(p.small, 0, 500), weight: num(p.weight, 0, 1), contrast: num(p.contrast, 0, 20) };
+};
+
+/* pictures per second the movement was drawn at, from samples 1/24 s apart: every one, every other, every third */
+J.refHold = runs => {
+  let same = 0, n = 0;
+  for (const fr of runs) {
+    const d = fr.slice(1).map((f, i) => pixelDiff(fr[i], f)), top = [...d].sort((a, b) => b - a)[Math.floor(d.length * 0.15)];
+    if (!(top > 0.002)) continue;                          // nothing moves here
+    n += d.length; same += d.filter(v => v < top * 0.12).length;
+  }
+  if (n < 12) return null;                                 // too little movement to tell
+  const s = same / n;
+  return s > 0.58 ? 8 : s > 0.36 ? 12 : 0;
+};
+
+/* a screen recording of a video: the part of the screen where the picture keeps changing, as shares [x, y, w, h].
+   Rows / columns of buttons, captions and bars stay the same, so the tallest changing stretch is the video. null = use the whole frame */
+J.refCrop = frames => {
+  const { width: w, height: h } = frames[0], n = frames.length, live = new Uint8Array(w * h);
+  for (let k = 0; k < live.length; k++) { let s = 0, q = 0; for (const f of frames) { const v = f.data[k * 4] * 0.3 + f.data[k * 4 + 1] * 0.6 + f.data[k * 4 + 2] * 0.1; s += v; q += v * v; } live[k] = Math.sqrt(Math.max(0, q / n - (s / n) ** 2)) > 14 ? 1 : 0; }
+  const run = (len, at) => {                                 // longest stretch; a gap of one line does not end it
+    let best = [0, 0], a = -1, miss = 0;
+    for (let i = 0; i <= len; i++) { if (i < len && at(i)) { if (a < 0) a = i; miss = 0; } else if (a >= 0 && (++miss > 1 || i >= len)) { const e = i - miss + 1; if (e - a > best[1] - best[0]) best = [a, e]; a = -1; miss = 0; } }
+    return best;
+  };
+  const share = (n, f) => { let c = 0; for (let i = 0; i < n; i++) c += f(i); return c / n; };
+  const [y0, y1] = run(h, y => share(w, x => live[y * w + x]) > 0.5); if (y1 - y0 < h * 0.12) return null;
+  const [x0, x1] = run(w, x => share(y1 - y0, y => live[(y0 + y) * w + x]) > 0.5); if (x1 - x0 < w * 0.3) return null;
+  const area = (x1 - x0) * (y1 - y0) / (w * h); let still = 0, out = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (y < y0 || y >= y1 || x < x0 || x >= x1) { out++; if (!live[y * w + x]) still++; }
+  if (area > 0.85 || still < out * 0.6) return null;         // the video fills the frame, or simply has a quiet edge
+  return [x0 / w, y0 / h, (x1 - x0) / w, (y1 - y0) / h];
+};
+
+/* ---- reading the file ---- */
+const REF_ERR = { open: 'open', short: 'short', stop: 'stop' };
+J.REF_ERR = REF_ERR;
+J.scanReference = async (file, { onProgress, signal } = {}) => {
+  const url = URL.createObjectURL(file), v = document.createElement('video');
+  v.muted = true; v.playsInline = true; v.preload = 'auto';
+  const fail = k => { const e = new Error(k); e.ref = k; return e; };
+  const until = (ev, ms, go) => new Promise((ok, no) => {
+    const end = f => { clearTimeout(tm); v.removeEventListener(ev, yes); v.removeEventListener('error', bad); if (signal) signal.removeEventListener('abort', halt); f(); };
+    const yes = () => end(ok), bad = () => end(() => no(fail(REF_ERR.open))), halt = () => end(() => no(fail(REF_ERR.stop))), tm = setTimeout(bad, ms);
+    v.addEventListener(ev, yes); v.addEventListener('error', bad); if (signal) signal.addEventListener('abort', halt);
+    go();
+  });
+  try {
+    if (signal && signal.aborted) throw fail(REF_ERR.stop);
+    await until('loadeddata', 30000, () => { v.src = url; v.load(); });
+    const W = v.videoWidth, H = v.videoHeight; let D = v.duration;
+    if (!(W > 0 && H > 0)) throw fail(REF_ERR.open);
+    if (!isFinite(D)) { await until('durationchange', 15000, () => { v.currentTime = 1e7; }); D = v.duration; }   // recordings without a length in the header
+    if (!isFinite(D)) throw fail(REF_ERR.open);
+    if (D < 1.5) throw fail(REF_ERR.short);
+    let box = [0, 0, W, H];
+    const canvas = side => { const k = side / Math.max(box[2], box[3]), c = document.createElement('canvas'); c.width = Math.max(8, Math.round(box[2] * k)); c.height = Math.max(8, Math.round(box[3] * k)); const x = c.getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high'; return { c, x }; };
+    const grab = async (t, K) => {
+      if (signal && signal.aborted) throw fail(REF_ERR.stop);
+      t = clamp(t, 0, D - 0.02);
+      if (Math.abs(v.currentTime - t) > 1e-4) await until('seeked', 20000, () => { v.currentTime = t; });
+      K.x.drawImage(v, ...box, 0, 0, K.c.width, K.c.height);
+      return K.x.getImageData(0, 0, K.c.width, K.c.height);
+    };
+    // up to 36 seconds are looked at: all of a short video, three stretches of a longer one
+    const spans = D <= 36 ? [[0, D]] : [0.12, 0.45, 0.75].map(p => [D * p, D * p + 12]);
+    const total = spans.reduce((a, [s, e]) => a + (e - s) * RATE, 0) + 24 + 36 + 16; let done = 0;
+    const tick = () => { done++; if (onProgress) onProgress(clamp(done / total)); };
+    const look = canvas(LOW), first = []; for (let i = 0; i < 16; i++) { first.push(await grab(D * (i + 0.5) / 16, look)); tick(); }
+    const crop = J.refCrop(first);
+    if (crop) box = [crop[0] * W, crop[1] * H, crop[2] * W, crop[3] * H];
+    const low = canvas(LOW), big = canvas(Math.min(STILL, Math.max(box[2], box[3], LOW)));
+    const windows = [];
+    for (const [s, e] of spans) { const fr = []; for (let t = s + 0.01; t < e - 0.03; t += 1 / RATE) { fr.push(J.refFrame(await grab(t, low), t)); tick(); } windows.push(fr); }
+    // one settled moment of up to 24 shots, spread over the video
+    const at = windows.flatMap(fr => J.refShots(fr).filter(s => s.b - s.a >= 3).map(s => fr[Math.min(s.b - 1, s.a + Math.round((s.b - s.a) * 0.6))].t));
+    const pick = at.length <= 24 ? at : Array.from({ length: 24 }, (_, i) => at[Math.floor(i * at.length / 24)]);
+    if (!pick.length) pick.push(D / 2);
+    const stills = []; for (const t of pick) { stills.push(J.refStill(await grab(t, big))); tick(); }
+    const runs = []; for (const p of [0.25, 0.5, 0.8]) { const fr = [], s = windows[Math.min(windows.length - 1, Math.floor(p * windows.length))], t0 = s[Math.floor(s.length * (windows.length > 1 ? 0.5 : p))].t; for (let i = 0; i < 12; i++) { fr.push({ px: (await grab(t0 + (i + 0.5) / 24, low)).data }); tick(); } runs.push(fr); }
+    const prof = J.refProfile({ windows, stills, hold: J.refHold(runs), duration: D, width: box[2], height: box[3], crop });
+    if (!prof) throw fail(REF_ERR.open);
+    if (onProgress) onProgress(1);
+    return prof;
+  } finally { v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url); }
+};
+})();
+
+/* made by tools/build_reference_table.js — do not edit by hand.
+   How each layout sits on the frame (l = 16:9, p = 9:16, then 8 numbers of two digits) and how each entrance comes in (10 numbers),
+   measured the way a reference video is (src/08c_reference.js) */
+window.J.REF_PARTS = {
+layout: {"accordion":"l4666364949454126l5667674949374424p4535634949394176p3720744949220093","arcTop":"l1859644949194629l1776824949155127p1484284949174429p1388274949105133","balloons":"l3979224938234127l4274434938194736p3675315039223757p3774394940223558","billboard":"l5671704949804132l5871694949803732p4885584958944154p4885584958943554","blocks":"l4778314949324113l5577484949503723p4276294949544139p4574324949602041","bookSpine":"l7173744950841233l5443744950820033p6674674949941257","bounceLine":"l2658264951173215l2480174952114300p2080114952133215p2378244949104412","bubble":"l3450305445404129l3364205446282015p2872135448333729p3271185448401235","bubbles":"l2878275047234736l3373564946235939p2363244547194340p2378315344174334","bulbs":"l3889554949193212l4187684949164314p2290174949103212p2489224949093724","burst":"l5771674849873934l5568674949892035p3572284849643741p3769314949731244","calendar":"l6145835053853950l6145835053852050p7182604952883955p6982604952884155","cassette":"l4457515042553740l4557505042553740p3580285049433740p3580285049433740","center":"l3079224855243249l2080114855124118p1779074855142926p1977144755114136","chat":"l2251374961172532l3050564950172530p2284214967172532p3083324961172530","chochin":"l4228654952561254l4180324942302514p4350374952561255p3875575048263228","circle":"l2275285052272522l1445424957133235p1175385061690046p0768385161690050","circleWords":"l1950894949096730l1950884949087035p1989504949096731p1989504949087036","clapper":"l5952745047851245l6052745047851245p5485385048781245p5585385048781245","columnsBig":"l1912805349144480l1311815249084690p3325805950264466p2220815649135094","condensed":"l3085254950134426l4082274949153712p1785084950074109p2382094949181212","contents":"l1654715145105077l1965705145105878p1780294950124806p2178374949115613","contour":"l2683935549995739l2886935349995237p2692655050995054p2893675050993953","corners":"l2481694949193738l2880694949174640p2379674949183758p2779674849164659","credits":"l2044494946145012l2068604949115500p1967684952126222p2065744847106230","crossBands":"l4096534949613219l3996534949613724p3695364949762935p3496374949763243","crossword":"l6568675049700036l6983624949650029p6084474949880050p5585424949770046","crowdBubbles":"l3468645047415928l4055625048575935p3071604952335928p3169674948425836","cube":"l5543714955810050l5543714955810050p5273384953770050p5273384953770050","curtain":"l2355164949183227l2076114949124109p1874074949142909p1973144849114124","cylinder":"l2443554947086115l2542655048096321p2269284948076115p2368335049086021","depthStack":"l2854304754350024l2846384752431232p1966154752321229p2164194752292034","diag":"l5396674949814131l4296574949690027p3296234949504133p2496184949390027","dictionary":"l2985675548177609l3284695648146621p2987715349079228p3483725448148040","dominoes":"l4778375049394115l5880695050343214p2883135049230015p3381225050191230","dotMatrix":"l3179285049283708l3679544949234635p2379254949193741p2576324850154324","dropCap":"l1123134950152025l2558274950303935p1140074950152025p2569224949304147","edgeFrame":"l2895934949196535l2296934949106118p2093964949116431p2293964949106239","elastic":"l2371274950193732l1660194950104310p1583064950123501p1508574949094499","ema":"l6272704847740030l6272704847730030p5378374844690043p5378374944680042","equalizer":"l3776384954293218l4080364955304318p3978354955553242p4377564955254429","filmstrip":"l4397564949623925l4497564949623924p4256984949623774p4356974949623773","fisheye":"l2761494953682937l2483404952133727p2285234950542937p2383265352173937","flag":"l5158515447544340l5158515447553240p4372325549521249p4373325549531250","flipBoard":"l4070314949254716l3583194949192500p2784124949223717p3983244949213934","flipCards":"l6559834949195444l5953834949145546p7381834949265363p7182794949195362","footnote":"l2247513362134708l3055623755135409p2074504768124708p3065614260135517","frameBox":"l1572644949174131l1379704949104817p1390494949134122p1490474949114831","genkou":"l1771784949115039l2067784949115535p2172784949204396p1987784949125261","glitchGrid":"l5988814947186232l5985824751245935p5889854949166344p5687844950186236","gloss":"l2163285147163918l1572234645093708p1371194746092531p1080174246262025","gridCells":"l4284274949284709l3084134949144100p4183314949264839p3483184949154127","halfVertical":"l2225764750173557l2877814853174440p3058584550233566p2880754450174458","halftoneBig":"l3884234949262007l4183454949223507p3780284949252523p3580335049183728","hanging":"l2281535042184378l2182584936125168p1883585035134190p2173634836134459","hanko":"l1821784752233567l1626785251114473p2553634352334157p2160565550254464","headlineDeck":"l2357213746164415l3344633046195345p2280164981164424p3477394868195348","hrCctv":"l3476194949214305l2377105049114300p1974504971114104p2174134949104406","hrDoorGap":"l2558384949183700l2275254949124400p1874164949133700p2073214949114416","hrFlashlight":"l1323166449192048l0812117049122034p0826066549122039p0820065854122035","hrMissing":"l5435885449670058l5535875449670058p6297974949995954p6297974949996255","hrOuija":"l2156814944126820l2579754947127023p2282574948145737p2482604950126233","hrRedacted":"l3770654845046713l3870654845046712p4477664748047037p4278674748046734","hrRisingDark":"l2355174943183234l2350304943144334p1876074943142909p1975144843124124","hrSpiritPhoto":"l2686744850774344l2681744650775042p2682644945864347p2782684947865048","hrStaticTv":"l1759815454093710l1959805454084324p1486465447082915p1686455448073527","hrWallScrawl":"l3184725039106719l2980704838117412p2873704838125917p2175435034115119","hrWrongOne":"l2362174950193250l2768414949174341p1677074950132927p1776154849104129","hrWrongShadow":"l1844134962143209l1941274962114314p1861204963143526p1960234962124131","huge":"l6595914950353523l6591725051353718p4394524959313729p3891465063203511","hzElevator":"l2660514941195335l2171494938125736p1871584948135248p2069554845105764","hzEmptyRoom":"l1072135645103519l1047186844084328p0954146547093227p1051146547074326","hzFogWindow":"p4898984949993562p4898984949994362","hzHangSign":"l4971374954744136l4758414954763741p2871344843743258p3270284649730060","hzKeyhole":"l1534895052102940l1335905052073535p1876665052133239p1779665152093933","hzReflection":"l2355174940183209l2377214948134719p1977094947143508p2175154844124620","hzSlats":"l3079204950045903l3376434949037014p2278214949035616p2376264950123913","hzStairs":"l1572325222113211l1867445228094311p1670175215123212p1771445328094428","hzStoppedClock":"l2083584949153917l2283564849124629p2178624944153716p2276654847124628","hzStreetLamp":"l2555724845153731l2350724545104435p2274714346543241p2269714146104347","hzTornNote":"l5852764950830045l6471664950730035p5582434950411248p3671244950211222","hzUnderDoor":"l2772804947193915l3165625056175013p1977454963123908p2075494962104614","hzVoicemail":"l1861534444135016l2065614948135429p1686584949124823p1786584949105330","hzWrongCopy":"l3437764949125753l4475764949127036p4579704949146409p3477514949126123","justified":"l5187604949368834l4084634949209235p3587714949239561p4086684949349360","kakejiku":"l7187544949670029l7187544949670029p7059804953740067p7059804953740067","kaleido":"l4590955049127558l4897964949286137p4795894949127651p5297974949196433","kanjiFocus":"l0822066149073216l1042116152064400p0839074951073709p1046134951074424","karuta":"l5031774949620056l4931774949620056p6652864949563757p6552864949561257","keycaps":"l2674414951264349l3175614951115448p2367314550234351p2283364950145345","knCollide":"l3067174949192918l2683114949123500p2780234949162918p2479154949113506","knFlowSnap":"l2637394949153533l3045564949134631p3152454949193943p3160454949144723","knGearWords":"l4857574946674137l5286435049561224p5069594549814158p4948804950601272","knPadGrid":"l2386574949123522l3273614949144424p2484624949133526p2384364949103937","knPathRide":"l2247154936132932l2169094935103224p2182074942132538p1582034945351227","knQuarterTurn":"l2431544035232948l2765484037254148p3364583230202954p2282514129213756","knReflow":"l2232463860332044l2243573158143236p3039634156262561p2950555151223750","knRhythmCuts":"l3529577855630049l2113747149242549p5479494654940050p2729546849312549","knSeesaw":"l2550234955133217l2576174955103902p2176114952113217p1476054953120003","knSlamStack":"l4373594949263516l3223734950174462p3579324949343230p4661604950254645","knSwapCenter":"l1444175250143215l3054234950262018p1557204951272938p2475104949202018","knTumble":"l2557144949152917l2285345237113525p2576264949152917p2869345048142936","knTypeSlam":"l2117444952262541l3254444952264117p3042334951392542p2778214950214116","knZoomDive":"l1814285050310049l6761964249712045p3146285050540049p5376464050591251","kzConveyor":"l2481244947133205l2682154950113700p2880354948153507p3679504950154415","kzFoldOut":"l2341434949183537l2121684950134662p2375254949183537p3461624850204739","kzGateSwing":"l2343404849183525l2226705052134443p2177215149163527p3576655152214445","kzHopSteps":"l2743454951153521l2439694951114436p2777264950153521p2675424850124431","kzInchworm":"l2255124949132944l2549354949123723p1671054949102901p2867384949133723","kzLineFeed":"l2548494965173508l1819584960104353p2483274958173508p3262584960174435","kzLob":"l2451134946152505l3169375346153717p2676234946162518p3376315044163522","kzReadLens":"l2149214947153230l2868394950154340p1560084948112518p2871364850154340","kzRelay":"l2419512047282035l3657503947283514p2737333047332037p2978305046213512","kzSagLine":"l2162305049163511l2077275054124110p2168384947163722p2469554950144722","kzShove":"l2555144949152905l3364384749153906p2678224949162918p3476354949163915","kzSlingshot":"l2449514961142902l3257594955143913p2778554959163215p3676594954163916","kzSwingKnock":"l2453134951152918l2950354951143509p2574224950152918p3373354950153916","kzTiltTray":"l2164225053153508l2555414953144417p1969224951143521p2753524952164434","kzWedge":"l2554144949152905l3364384949163906p2676224949162918p3476354949163915","labels":"l2123694849143255l3031584649301250p3740694849244774p5271584650282957","ledScroll":"l2083444857167114l1780224958116115p1580194857146716p1182095258085219","letterPaper":"l6751834949860047l6751834949860047p6297974949994460p6297974949995159","lowerThird":"l1839227268133919l2378175271134600p2181115070154113p2280185067124728","magazine":"l7066814949840041l7066814949840041p6098984949997955p6098984949997556","magnets":"l3260584950204113l4066604948194626p3259614851194328p3364614950164632","marquee":"l5994594949193724l4294304949094407p3394194949113724p2494094949171207","maskReveal":"l4083224949242906l4581444949213507p3880284949232922p3879334949173727","mirror":"l2960324946194713l2580204947125503p2279134948144620p2478234947125132","mixed":"l3780464946402924l3764635044284335p2180154948232924p2880275049193739","mosaicTiles":"l3981234949250007l4580484949212506p3677304949231223p3876364949172916","nameTag":"l6260614949671238l6260614949671238p4884274949521238p4984274949521238","neon":"l2855254954161201l3051394953132904p2169104951121201p2368164951102519","newspaper":"l6197974949783746l6097974949784446p6297974949284165p6297974949494763","noren":"l7071685046714132l6771684946714132p6786545045994150p6785545045993750","notification":"l4351364951370027l4251344951360026p4186194951350027p3986184951340026","numbered":"l2454413753144726l2172334650105443p2179344849124319p2779464747135220","omikuji":"l7685634949660029l7585634949660029p6197974949995462","orbit":"l2470385053343225l1762355051094125p1785165050243225p1881175051103930","origami":"l5674474949504126l4338684949840050p4368384949843550p4368384949840050","panels":"l6797974949993934l5980894349644138p6697974949993960p5989804956643963","pendulum":"l2010674850220080l3531585051610055p3027544443330080p2922735149280089","perspective":"l2948484955144107l3278444956114400p2877384958124303p2975474852114823","pile":"l2873434973175819l3564504767166223p2483224965304436p2682274865144740","pill":"l3758264949274116l3266174949172503p2772154951192517p1866084951102522","polaroid":"l5536784949710054l7769804949930040p6575514949830054p6972694949830061","postcard":"l7163764949833541l7064764949831241p7177644949843958p7177644949840058","poster":"l3970735646494745l4069735746495345p4777745150214844p4278755150185355","priceTag":"l4025645353470062l3925645353470062p5460484947630064p5360494847630064","proofread":"l1360265245264117l1764545354135132p1280275243303737p1765655350134846","puzzle":"l5677454949462023l6577594949612929p3585164949292023p3982204949370030","quote":"l2167184949153718l1879154950104313p1690124949113525p1685124949094425","rain":"l2869575048218049l2281634942127621p3039775849236856p2083495141127548","ransom":"l4079345048421219l4973615048694432p3879355249691243p3883395049764145","ribbon":"l4191414950504120l2985294950350013p2690254950510034p2889244951520034","ring":"l1940724949066050l1940714949065950p2784484949144650p2785474949144750","routeMap":"l2388274748102910l2889374953104115p2565815047122967p3064795048123967","ruler":"l2353354952174619l1864214951114713p1670134550114328p1768184550104834","scatter":"l4074594749393933l3476694849425031p3279744650273737p2881764951145429","searchBar":"l2170744954095315l2666694952085801p2190424942095316p1989304938065332","shadowPlay":"l2046434964153512l2040484962124325p1456414967103214p1654434966094326","shoji":"l4998984949990036l5398984949990036p4198984949990063p4798984949990063","sideways":"l2185825149153983l2484805149134768p3668825849273962p2580835349144781","sliceStack":"l5385434948453719l6282594947614327p3085144949250019p3582194949342927","slotMachine":"l4277424949433221l3488254949254306p2891164949293221p3691294949524336","spiral":"l2336644949144836l1837514949163744p2364364949144836p1865294949163744","splitHalves":"l2865234949114806l2280134949160000p1979094949180008p2177184849141207","splitScreen":"l6995574969602524l7095524972552922p7095504973942048p7095544971883250","stack":"l2652524859175236l2575384856126237p2275244854145440p1575154850105626","staircase":"l1240724950154353l1580434949124832p2169625050173757p1578304950153938","stampSheet":"l6569814950833539l6669814950834339p7084774950863561p7184774950864461","stationSign":"l6583534946554125l6783534946551225p5389314945572938p5389314945570038","stencil":"l3480204949134412l3778424950194126p3277274949203540p3276324949164143","stickerBomb":"l4263405250504128l4255505152592934p3382195250423931p3781264951531236","stickyNotes":"l6360774949860042l6576794949890038p6362634949710062p6760814849700068","subtitleBar":"l0588914950053903l0786904950054600p0587944950053903p0783944950054600","swissGrid":"l3180754752144435l3769744352145237p4075775255224336p4374765255174739","tanzaku":"l3964715046790031l4255735048820031p4049524838993950p5173604943993254","tape":"l3964414949504328l2924564849491254p3189184949394128p5166564850783757","ticker":"l3789515165133200l3789495166133500p3088445165133204p3187485163113705","ticket":"l2474524949145319l2374524949105728p1990244949115223p1990244949085432","tile":"l4795955049057719l4092954849059005p4695955049088126p4188954949087927","tiles":"l3860254951273514l4862524951231213p2775104950190014p3274204950161213","tunnel":"l2398984949046519l2494934949065425p2596854949066532p2488774949065425","tyBandHide":"l4491254952270005l3192134951140000p2591084950150005p3193164950131221","tyBaseline":"l2036393249143908l2340603451135005p2165235049154115p2370335250144815","tyCropGiant":"l1986684863175219l1989694763125319p1489935449104741p1589945351095341","tyCross":"l2544804949153549l1645804948074750p2579454949153549p1679454949074750","tyErode":"l2432704948115330l3264704848116214p2968474848135520p2069244849075336","tyFullTrack":"l2384224952183527l1984144951114300p2222815250173560p1813815149114399","tyIndexTable":"l1854784949125328l1555784949066944p2279564949155328p2181784949106347","tyJustify":"l3758564948213221l4346754949213921p4473414848492934p4279414949213916","tyKeySplit":"l2476504951173930l2580544950134737p2572464951183933p2576535050124835","tyLineFocus":"l1536154849112916l1969104949114113p1563094749112916p1970174849114121","tyMargin":"l0720091848063718l1040082848064401p0735052649063718p1041102949064630","tyRotBlock":"l3377564949243263l3275554850234758p2975314849233269p2875304850234366","tyRuby":"l2460244948184350l3170624848185351p1879104949134315p2077224849115325","tyScaleSteps":"l3579294947352014l2480214948252506p2075134949173722p3971594750314750","tySplitType":"l3674214949230003l2473104949120000p2074074949130003p2370134949121219","tySquare":"l2523665048203932l2527695049154858p3150455048244146p3467545149215138","tyStatCount":"l2375224746154719l2475294649135231p2378454954154718p2476484852125227","tyVRuler":"l1819745050134369l1211754949064382p2440605550184466p2132755049115479","type":"l0949344062104110l1168344662104809p1182334363124109p0877324564064600","typeSpecimen":"l3365734146195327l3379754946086411p3579755048126310p2481755047066400","tzAlignSpec":"l1772514950106142l1670344950085627p1686264950105348p1284134949054424","tzAxis":"l2335675049183558l2352714949144352p2362385049183558p2079344849124151","tzCanon":"l2191594944154342l2661594444154840p1591674948103777p1691604945084674","tzDetail":"l2587944548234744l2584834650105238p2687735240184635p2986815141125236","tzFunnel":"l2433464949183745l2655624950154138p2458264949183745p1974264850114144","tzHook":"l2536644950193550l2353804850144459p2564364850193550p2078384850124154","tzHorizon":"l3073214950221205l3577544950202903p1879074950141209p2078174949112503","tzMetric":"l3068244949271206l3369494949222901p2269234949172910p2370304950142904","tzPath":"l2276254948174830l1572514946085730p2068464945164834p1464564946085959","tzPointSym":"l2679424949154409l3075725049135430p2476224949144309p2672354949125425","tzSlash":"l2881214949213736l2082284949124452p2844584949213733p2971464949174633","tzTrackClose":"l2284214951174312l1884124950104800p1583084950113713p1785164950104726","tzWarichu":"l3379264949283739l3081234949234420p1980084949163711p1781074949134414","tzWideOne":"l2878174849183215l1772084849093902p1679054849112901p1678124749094118","tzZoomBox":"l1783625049292935l2379534851503937p2071644648323758p2775694746134448","vcols":"l3037764950144889l1618734949144380p3269454950145289p2858734950205054","vinyl":"l3035395449440034l5550714249743240p3062225749440034p5368454941712954","wall":"l2161286635154434l1749316936074844p2086185440163533p1669206240133943","warningLabel":"l6875674949744434l6875674949744134p5787384949733744p5487384949733944","wave":"l3159384849420025l2673314649350016p2475284949452539p1673254649312538","wordCloud":"l3673765249107425l2966694846067433p3168575050087244p2861564950097360","wordSearch":"l3176744948077644l3181705049058636p2850754950057943p2979534949048753","wzAndon":"l5662554946644135l5762554946643735p5973494946804155p5973494946803255","wzBanzuke":"l7976804949844137l7577804949843937p7686674949904157p7686674949903557","wzByobu":"l6683584949634129l6982574949633729p6088424949814147p6088424949813547","wzChikkan":"l7378714949744333l7278714949743933p6979644949864157p7081634949883756","wzFurin":"l3561854945922034l4147854945920034p3525594946264189p4540594646453776","wzGenjiGumo":"l5994974949194102l5894974949164402p6194974950284627p6094974950285126","wzNobori":"l4128784947233983l5043784947233983p5444774948474179p5644764948473580","wzNoshi":"l7581744949764133l7681744949763733p6787544949904152p6787544949902952","wzSenjafuda":"l3331715050303555l4347724950594746p4877585050444156p4877585050444858","wzShikishi":"l6145814949863550l6145814949860050p6485484949903950p6485484949900050","wzShogi":"l7390574949603925l6098984949994436p5591314949580038p5790354949640040","wzSudare":"l6091764940343518l5792814942344414p5292704938543535p5292744940544334","wzTenugui":"l6185464949524123l6285464949522023p5689354949673941p5689354949670041","wzTorii":"l4257814950843537l4257814950844138p3976584950993251p4076584950994353","wzUchiwa":"l5248665041944150l5248664941941250p5181375045904150p5281374945900050","xaAirmail":"l7165774949863540l7165774949860040p6782534949920053p6782534949920053","xaBlockquote":"l2974215050213515l3376445049194433p2279215149163532p3370535050194447","xaBrace":"l2859494449214342l3073414449185031p1769164349124137p2865473949175041","xaCatalogCard":"l7671774948840038l7671774948840038p7487614849930055p7487614849930055","xaChecklist":"l2162404044124800l2162473946094800p2383505151134817p2579374951115212","xaColumns":"l2473754549203726l2081764950134616p2073764550163728p1880774850114634","xaCutLine":"l3679605044265330l3373685348175726p2779595042184134p3066705647174839","xaDogEar":"l7062814949844142l7062814949844142p5798984949993758p6098974949994657","xaErrata":"l3769704851214332l3474705051134832p2674595051134355p2872585051114854","xaFigure":"l2384585049164314l2584555050144829p2783604959194328p2882644958164738","xaFormCombs":"l2180584847173723l2159714947124720p1593214948163719p1993344948164721","xaHalfKnock":"l7085954349993938l7075953949994338p7073956149573765p7072956249783565","xaInitialPlate":"l3376474850483727l3482474750484823p3263564749343751p3353634849344847","xaLetterhead":"l2475824650194706l2774824650155422p2278784948184719p2570774447155333","xaLineNumbers":"l2057174050173944l2666464549185043p1873245249163965p2151483949145072","xaNutrition":"l6150804949864147l6150804949862947p6197974949996263p6297974949996361","xaPullQuote":"l2348376449163700l2448496449134615p2573364949173711p2572394949144323","xaPunchCard":"l6497974949999929l6097984949999930p7587664949904157p7587664949903757","xaReceipt":"l6044844950853951l6044844950852051p6098984949995955p6098974949996153","xaRuleSpecimen":"l3169674849216912l3266704949175914p2679414950195924p2679454947145322","xaScreenplay":"l1765784549185005l1963784549155525p1672794950165018p1771794950145424","xaSpacers":"l2075154949153900l2777434949155301p2178244949154311p2071294949114606","xaSplitBaseline":"l2982524953233526l2581354951154312p2280304951173236p1979194950123726","xaSwatchFan":"l5946835051942950l5846835051942050p7484674451883960p7284674451883760","xaTabStops":"l2860724345213538l3575705146214436p2177575138873555p2277605039143955","xaTearTabs":"l6354834949894146l6354834949893746p6197974949995058p6397974949995356","xaThumbIndex":"l3188504536234633l3588614642205230p2489624541154630p3188634541175439","xaTimetable":"l3582734945115800l3782724944115900p3182624943145502p3182694943135901","xaTriBand":"l5334834949643557l5334834949640057p7379674949854159p7379674949852959","xaWaybill":"l6465774949835040l6665774949834440p6583604949894855p6682604949894155","xbArcPoster":"l3482674953244329l3683744949134627p4483745048564339p4383725150544636","xbChevronChain":"l4382254949263906l4761525249264129p3575274749254337p3868344949203243","xbCircleFit":"l2947844949292536l3346814949193923p2984474949292536p3381454949193923","xbCompGrid":"l5695804857993537l5495724962994433p4896684964993559p5496834956994456","xbConstruct":"l4686674445954337l4472773743994441p3494474831993750p3379534034564350","xbCrosshair":"l2570484349184614l2669554354155225p1977674749134642p3065624252175142","xbDiagSplit":"l6983954248993738l7077953948994442p7088804541993562p6988804541994762","xbDial":"l2048854949143752l2445814949134451p2085484949143752p2480464949134451","xbDiamond":"l2434784949173754l3073764949174337p3174564949243256p2083294949633239","xbDonut":"l3849864949354349l3849864949344847p3888494949354349p3887484949344847","xbGolden":"l2864824748173529l2963804646144142p2882554851173539p2980564649144152","xbGradBars":"l6594964950074700l6795854956105200p5894724959114813p6094664965135224","xbGraph":"l2882394955153538l2881684953114706p2083195054113538p2783535054114738","xbHalfDisc":"l6985945550923938l6981945849994338p5782725757702961p5972726257692565","xbHoneycomb":"l4183404954295434l5381505050275937p3371264450495149p4780484849745357","xbIsoStack":"l4770694949804338l4556694949802543p4183374949764346p4581404949812548","xbPatternPanel":"l5184934349593556l5072933749594354p5089724937593537p5090775039594335","xbPie":"l3780444851514134l3777504850534736p3772644844713950p3768704646694160","xbPolyTrack":"l2482834948146028l2482834848126729p1988865048116047p2681804848136756","xbPrimitives":"l4884624944623741l4885694947634146p5382694747703741p5482734849704146","xbShapeLens":"l3679434947494122l5485604946704329p4895344948684141p4895354948713942","xbShapeRow":"l3682264949314613l5284564949305128p3479305049304441p4981614949304656","xbShear":"l5181454949484321l4974505449514124p3275234049433934p3570285449522539","xbSlitDisc":"l4766864949283734l5269864649364438p5289634949363734p5289574949364452","xbStripeDisc":"l4561764947234427l4772744646355224p4477425148344634p4075435048285037","xbTriangleSet":"l5769794955934138l5459794955933741p5477614953994356p5877714954994359","xbTwistFrames":"l3085774949194330l3284834949165029p2691824949164841p2691814949135252","xbVenn":"l7375764949844136l7275764949844136p7376754949844163p7276754949844163","xbWedge":"l4070384340243920l4370544350244429p2670234349143535p2570174350144129","xbZiggurat":"l5671524949544325l5666674950704133p4376294950543537p4278344950643241","xcAwning":"l5477864950874334l5477864950875035p4483774949904352p4683774949905059","xcBattery":"l4476614947543232l4676604947543232p4272674948273762p4772664948423555","xcBlackboard":"l7784724947793933l7884724947790033p7085564947913253p7085564947910053","xcBrowser":"l7681774949804335l7881774949803735p7087604949904154p7187604949903754","xcBunting":"l4279324950394114l4569644950293514p2480104949222014p2978504950191214","xcChipCard":"l7069784949804339l7269774949803739p7279674949824159p7279674949823759","xcDrawers":"l6970834949863939l6670844949864640p6797974949993258p6697974949993555","xcDropdown":"l5570764949673933l5670764949674636p4686494949783947p4686494949784448","xcFloppy":"l5146784947883249l5146784947883949p5284454948903549p5284454948904149","xcFolder":"l5957764949814443l5857764949814143p5883524949894452p5883524949894152","xcGauge":"l2545675044743946l2545675044744142p2579385046743946p2579385046744142","xcHandheld":"l6388744949763732l6388744949764832p6784784949863260p6784784949864660","xcIncoming":"l2973515157174629l3172565055145336p3176714950204641p2974724849135136","xcLoading":"l5760584952604637l5859584952604137p5785394951724646p5785394951724346","xcMapPin":"l5368475744694136l5568475744713736p5385355451854350p5385355451873749","xcMegaphone":"l3580585054244128l3576684850204430p2878574956204338p3159664351174862","xcPaperCup":"l3837754951342523l3937754951343227p4774604950502929p4874604950503232","xcPlate":"l7281684949704131l7181684949703931p5485374949683943p5385374949682043","xcPlayer":"l5984614949625030l5984614949625030p6884744949865061p6984744949864860","xcPoll":"l5998984949995233l5998984949995431p7783734949864360p7883734949864160","xcPopups":"l6065674949704737l6165674949704337p5491394949714643p5491394949713243","xcRadio":"l6186714953816932l6186714953817133p5786654953886658p5686654953886858","xcScoreboard":"l7585674949704130l7585684949703730p7085604949884155p7085604949883755","xcSelect":"l4772485454292526l5871705354532535p4381415151522546p4778455050632549","xcSheet":"l3383674241165718l3583674241146025p3496704939195423p3596704839155728","xcSignpost":"l3456535759734140l4766534545873939p3570575559783961p4569584552821262","xcTruck":"l5873635046675327l5773635046675227p4684345049645340p4784345049644340","xcTshirt":"l5044734951803745l5044734951802045p4976404950783946p4976404950781246","xcVending":"l6178844949863530l6178844949863930p5785724949863553p5885724949863952","xcWeather":"l7581714949744133l7581714949743733p7583694949864159p7583694949863759","xdAxisAlt":"l3068514949242926l2382304949333511p3256755050263273p2330814949333287","xdBentRoad":"l4154475049492029l4482555049562024p4148544950502060p4774785050812060","xdBrick":"l3757565151203549l4178485250184344p3771475249203544p3678515149164340","xdChecker":"l4777484949244347l4880564949175436p4447724949234148p4677544949175328","xdColumnEcho":"l2246444947155341l2581384949135048p2243474750154758p2337784949124465","xdConstellation":"l2265194950164111l3066535051185334p2259284850173946p2455544750155036","xdCyclic":"l1535164949093515l2071164949094400p1718384949103584p2218774949104499","xdDrum":"l2442804949126731l2872684949116818p2472434949126631p2464604849106942","xdFourUp":"l3175705049115718l3279654949095522p3273734950125705p3671794949105822","xdHelix":"l2456324951282926l2279234850213514p2845685149353272p2123775049193785","xdKaraoke":"l3078254950263231l3067464850204125p2174234849193225p2548474849174132","xdMirrorAxis":"l2375365149155435l2469445349135742p3657765050255566p2970545049156064","xdOverlap":"l4071254949282012l4659505049241213p3973324849272027p4272404949222522","xdPassing":"l2750604853203723l3472585053204615p2272284851173718p3159614950194822","xdPivotFan":"l3053664849275146l2538534951522048p2870344746633949p2865344850642051","xdPointSym":"l2879794849195524l2482794949135725p2080824849145335p2182804949115339","xdRipple":"l2566304949332918l3465565049643232p2569325049632944p3362604949793559","xdSkewSweep":"l2858195251210008l2544295350141222p2474204950162029p2570245050133234","xdSkyline":"l3155274956193219l4054664954194319p3055374952193532p4174624952194626","xdSlowSpread":"l1436414950173248l1756375049154616p1440385050163249p1654454949144632","xdSpiralEcho":"l2446575558662043l1829485352463250p2367435449602554p2366385751603750","xdSquareWave":"l2155294950173234l1975194949114129p2153384849173240p2669614949164340","xdStaff":"l2567365451400021l1943574949232021p2579595350371230p2474654949252023","xdStitch":"l2263184949262510l2963545048262911p2261314849262924p2367404949213518","xdStretchEcho":"l2954264950183220l2779184949143920p3075334949183252p2867374849363954","xdSunShadow":"l3166354850392516l2242544946214129p2376484341154439p2371404550134744","xdTide":"l3479254950280006l3572454949213720p2477234949211220p3053474850184126","xdTrace":"l2142744951145536l2679504942136105p2178434950145626p2678605045146423","xdUpSide":"l3376204949203248l4476535049204144p3349474949203248p3864574949184141","xdWindSway":"l1972254951183708l2365574951165108p1867344751173922p1971414950165116","zigzag":"l2758324946153220l2377224947104306p2075144948113225p2322744849113592","zipper":"l5082424949474118l5782534949594324p5042824949474181p3924854949273594","zoomRepeat":"l2889594948186244l2577484750235434p1996304949434637p2389515049265450"},
+enter: {"assemble":"26006016632961486230","backlight":"00001611451156175149","blinds":"00001223305648884646","blur":"02034327523150645349","blurStagger":"04052435355549791648","bounceBall":"00000100121723370732","bounceBig":"01001909310744151664","brushReveal":"00000304111624361451","bubbles":"00000503120722202358","checker":"01002725583862691346","clockWipe":"00000712193336651645","crtOn":"02022422624853885450","crumple":"01011119203436541650","cursorSweep":"07092743365848791650","cut":"49864987498749885050","cylinder":"00002921352137318449","diagWipe":"34089929993290529050","dither":"00001020265042796349","domino":"01011720273639512248","drop":"00002613530853444939","dropMask":"01002326344449701642","echoCount":"19228655835177614850","echoIn":"00012643417249881649","fadeStagger":"00000408112223441750","fanOpen":"00002707491048531049","filmFeed":"01014729502050175254","flicker":"04071426325731586749","flipX":"02042534394247781650","flipY":"00000307163239735250","fold":"00001730325247781544","glint":"00001020183432604449","glitchIn":"12123534404648734850","hatchFill":"00011629285243781649","heatHaze":"04064764497449835050","hrBlinkCreep":"04020402040200005250","hrClawReveal":"00000204061025463449","hrJumpScare":"00000000010101015350","hrManifest":"00000101040712226750","hrMirrorSnap":"00014340484448445849","hrUneasy":"06101118173022401649","hrVhold":"27084309487450105051","hzAlreadyThere":"00000000000000016749","hzFloorSeep":"00000303050609117754","hzFromScratch":"00000001010105069250","hzLampSweep":"00001222132510202150","hzLateSnap":"00000705100815135055","hzShakyHand":"00001221132215265350","hzTooClose":"16165936603660354950","hzUnwatched":"01030713071314274150","hzWrongGlyph":"00000713254946802650","inkBleed":"00001832355749764150","inkDrop":"00000103081646835250","interlace":"01002036396539745440","invertBox":"29109916991699162150","iris":"08124149477149935350","knDiveIn":"00000500160943230750","knHingeDrop":"02001106201424340943","knInertia":"22103025351945308349","knLoopIn":"01000801150123076047","knPushIn":"00001205120822158450","knReplaceIn":"72135813641553155249","knStretchOut":"01031017233422411549","knTypeToSlam":"01020204030616201450","knWordSlam":"23071321352723392049","knWordSpin":"00000903151223212150","kzBowSnap":"00004304482249225269","kzOverrun":"05041312232623196750","kzPunchThrough":"00010404202019251950","kzSeesaw":"05001100221423151918","kzSideVolley":"08061311121023296650","kzSkipStone":"04011211191022145844","kzTowerUnstack":"06001200230336045328","kzTrampoline":"05001403221524171971","kzWordWheel":"02011206170923145951","lightLeak":"00001927294042582550","liquidFill":"00000303050520325554","loadingBar":"00001520212835482452","loupe":"00002114252145441563","magnet":"00001802290246052714","matrixRain":"01004702531564401613","neonOn":"00000715111828385050","noteUnfold":"00010714132524461547","odometer":"03041012222639391651","outlineFill":"00000713152730522250","overexpose":"76539946954976595050","pendulum":"01001619272638422244","pop":"01012334425456771650","printRegister":"01016037694762715150","quarters":"02004603522151765048","randomOrder":"00003862427649885550","resolve":"00002537365546643050","ripple":"00002224374942665450","riseMask":"02012323364349741657","rockSettle":"02001902301243351821","rollIn":"00002418413847577750","rubber":"00002129324548721649","scramble":"16252934425045624750","shadowFirst":"00002313432160371745","shuffle":"05074946484647275850","shutter":"01020405091046725450","skewIn":"00012138345948791649","slice":"03003018482150349950","slideL":"00001018244340732050","slideR":"01002222354149792050","slideWhole":"02024823498849336049","slingshot":"05054700470056045154","snapRail":"00002005431251145158","spin":"00001628315047801650","spiralIn":"00001101190038055530","splitFlap":"00001221152032412449","splitJoin":"02002428404849811650","springIn":"02002116323145521668","squashDrop":"03002310353348561627","stamp":"20039908811848755449","stickerPeel":"00000606141927401354","stopMotion":"00002808352248453246","stretch":"64335636563151584950","strokeDraw":"02041627203424405151","strokeOrder":"00000305152624441649","tiltUp":"00004869538150855355","tokoroten":"00000200060617151150","tornJoin":"00004423482549784451","trackIn":"02013627483149875550","trackOut":"00003430474749805049","tyBracketOpen":"00000305203650875346","tyDotGrow":"00010407193238641650","tyKeyFirst":"06050713081330461649","tyLineWipe":"00000509132039621550","tyRetype":"05081217172723361450","tyRubyDrop":"00000200121333491639","tyUnderLift":"04001002252250573157","tyZoomOne":"48095011371449245449","type":"05081727233635531450","tzBaseAlign":"10114934504052814949","tzCaretSet":"00000305091518321150","tzCloseUp":"10094928493249484950","tzCountSet":"00000306040710181650","tzIndexLead":"00000000122147791340","tzPointSize":"01020707151730295250","tzRuleSlide":"06065030496249873950","tzTextFrame":"00000200142038637055","tzWeightUp":"04083060407747875050","unroll":"00001425274643741250","vSlice":"00004306492249525543","waveIn":"00000504121525301943","whip":"14105138493449788749","windBlown":"00000404141225195445","wipe":"01000100081345791150","wzChochin":"00001416242737431650","wzFusuma":"03044814481450245450","wzHanabi":"00000000000005091663","wzHanko":"30129918991799125649","wzKakejiku":"03001300190020025439","wzKamifubuki":"00000200030005014828","wzMisu":"01039938993899445349","wzOrigami":"00010711121825321547","wzSeigaiha":"00000301131342590961","xeArcToss":"00000501100122079965","xeBellows":"00001518263041461948","xeBlanks":"00000609061019305351","xeBlockDrop":"05000900160027002115","xeCeilingFall":"00002000360040003434","xeCellSlide":"01001313242836481742","xeCenterDeal":"00000812192130455350","xeChainBump":"00000000071327300647","xeCloneMorph":"01033330464651511650","xeCoinToss":"01020903100320011648","xeEndsInward":"01001618303142545550","xeFillGaps":"00001020234428492649","xeGearTick":"00001424233628421650","xeGlyphCurtain":"00000407142630552049","xeInchworm":"05011714252535431049","xeKanjiFirst":"05003806402129501635","xeLeapfrog":"06001716212530440949","xeMarch":"00002414452148247349","xeOrbitIn":"00001008201733381340","xePiecePile":"01021612261736291654","xePieceRain":"00000400180031111627","xePieceStrata":"00000403202535392048","xePieceVortex":"00000202081221251946","xeRedact":"04076754825680571649","xeRicochet":"00000804241239221145","xeSkewFlap":"00011528274840711649","xeSwingDoor":"00011630284941731349","xeTripleBeat":"00001424132427413849","xeUnevenScale":"01015030563555495647","xeVanishPoint":"00000000000001006625","xfChevron":"00000204122238701450","xfClosingHole":"00000608172739674351","xfCornerBloom":"00000000050620349656","xfCrossOpen":"00000712224149885450","xfDiagStrips":"00001704291644412523","xfEqualizer":"01001407303446465460","xfHolesMerge":"00000102101838693352","xfJaws":"00001001130741625450","xfOutlineLead":"00000001030418319350","xfPassingWipes":"00000305101634622453","xfPrintHead":"01000406050814261243","xfQuadRelay":"00001018193025441145","xfRingDial":"01011313241938375246","xfRollerShutter":"46059929992999295442","xfRovingWindow":"00000913142212191650","xfScanner":"00000500152121245640","xfSlantLouver":"00000001040719359048","xfSpiral":"00001220162522315349","xfStackStrips":"01000406260648264525","xfStaircase":"00000102152639671545","xfStripSort":"03044933482443195850","xfSunburst":"00001115152832595450","xfTapeOff":"22129931992999292544","xfThreeTier":"01011717414851525745","xfTraceFlood":"02041222142617315151","xfTriptych":"01011423254037635350","xfTwoFields":"00003321332857635449","xfUnderSweep":"02000600070018262659","xfWeave":"00000205091729544450","xfWiper":"00000300162234524573","xgAfterimage":"24374463040804094950","xgBlockSink":"25379351736455834951","xgCoinSettle":"00003949455430505150","xgColorPour":"02024577448643835050","xgComet":"25009925993299454922","xgCornerUnfurl":"00002004352051223663","xgDoubleVision":"00003937585765405050","xgFillDock":"00002240354456675548","xgFocusHunt":"00002231456849905149","xgGate":"00004537463938314750","xgHangSign":"01004643485549865136","xgHeavyDrop":"07005100530042315008","xgJelly":"00001919534253675154","xgKeyPoses":"12022504871658104457","xgLensFringe":"06099346895273654949","xgNewsSpin":"00000000020010015349","xgNoseDive":"04035036493549267049","xgPaperFall":"00002500380046025824","xgPumpUp":"00001210100831295350","xgPushBar":"02032520302138283050","xgQuarterTurn":"01002906361743285448","xgRatchet":"07084624462449306050","xgRoughCut":"00000102111520325550","xgShearUp":"01014856494449445449","xgSignSpin":"00003026222209105150","xgStampLift":"12077023454452755149","xgStrobe":"32150302000006065047","xgWallHit":"02023717492444307150","xgWiper":"03014607491749817248","xgZipLine":"01003300370043007019","zipper":"02004909501951415047","zoom":"02026235546050945349","zoomAlt":"00003336466054821749","zoomOut":"30078726683051765049"},
+};
+
+/* ============================================================
+   JIZURA — 参考動画に寄せる, part 2: a profile (08c_reference.js) -> settings of this project
+   Only parts that already exist here are used: the closest layouts / entrances are looked up in J.REF_PARTS.
+   Lyrics, song, line times, output settings and locked lines stay as they are.
+   ============================================================ */
+(() => {
+'use strict';
+const clamp = J.clamp;
+J.REF_TAKE = { colour: true, letters: true, motion: true, tempo: true };       // what to take over from the video
+const rgbDist = (a, b) => { const x = J.hex(a), y = J.hex(b); return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]) / 441; };
+const decode = (s, n) => { const v = []; for (let i = 0; i < n; i++) v.push(+s.substr(i * 2, 2) / 99); return v; };
+const table = {};
+/* every measured part of a group: [[key, vector], …] — layouts per frame shape ('l' wide, 'p' tall) */
+const partsOf = (g, shape) => table[g + shape] || (table[g + shape] = Object.entries(J.REF_PARTS[g]).flatMap(([k, s]) => (g === 'enter' ? [[k, decode(s, 10)]]
+  : (s.match(/[lp]\d{16}/g) || []).filter(x => x[0] === shape).map(x => [k, decode(x.slice(1), 8)]))));
+const WEIGHT = { layout: [1.2, 1.3, 1.3, 1, 1, 2.4, 0.8, 1.2], enter: [1, 1.2, 1, 1.2, 1, 1, 0.8, 0.8, 0.7, 0.7] };
+/* the parts nearest to what was seen, most often seen first; every shot (vec) votes for its nearest few */
+J.refNearest = (g, vecs, ok, shape = 'l', each = 5) => {
+  const W = WEIGHT[g], votes = new Map(), list = partsOf(g, shape).filter(([k]) => ok(k));
+  for (const v of vecs) {
+    const best = new Map();
+    for (const [k, p] of list) { let d = 0; for (let i = 0; i < p.length; i++) d += W[i] * (p[i] - v[i]) ** 2; if (!best.has(k) || d < best.get(k)) best.set(k, d); }
+    [...best].sort((a, b) => a[1] - b[1]).slice(0, each).forEach(([k, d], i) => votes.set(k, (votes.get(k) || 0) + 1 / (1 + i * 0.35) / (1 + d * 6)));
+  }
+  return [...votes].sort((a, b) => b[1] - a[1]).map(x => x[0]);
+};
+
+/* effect strengths the finish of the video corresponds to; ranges measured on this app's own output
+   (video compression eats part of the grain) */
+J.refFx = p => {
+  const chroma = clamp((p.fringe - 0.08) / 0.4), quick = clamp(p.quick * 1.6);
+  const fx = { motion: clamp(0.45 + (p.move - 0.1) * 2, 0.35, 0.95), chroma, glitch: clamp(0.08 + chroma * 0.35 + quick * 0.35), decor: clamp((p.small - 2) / 6.5, 0.1, 1),
+    texture: clamp((p.grain - 0.35) / 0.9), bgSwitch: p.scenes.length > 1 ? clamp(p.turn * 3) : 0 };
+  for (const k of Object.keys(fx)) fx[k] = +fx[k].toFixed(2);
+  fx.flash = p.flash > 3;
+  if (p.hold != null) { fx.koma = p.hold; fx.onTwos = p.hold > 0; }
+  return fx;
+};
+J.refMood = (p, project, fx = J.refFx(p)) => {
+  let best = null, bd = 1e9;
+  for (const [k, M] of Object.entries(J.MOODS)) {
+    if (k === 'chaos' || (M.set && !J.setOn(project, M.set))) continue;
+    let d = M.set ? 0.15 : 0;
+    for (const [f, [a, b]] of Object.entries(M.fx)) if (fx[f] != null) d += (fx[f] < a ? a - fx[f] : fx[f] > b ? fx[f] - b : 0) ** 2 * (f === 'motion' || f === 'chroma' ? 1.6 : 1);
+    if (d < bd) { bd = d; best = k; }
+  }
+  return best;
+};
+/* the face group and weight nearest to the letters of the video, or null when no letters were big enough to tell */
+J.refFace = p => {
+  if (!(p.contrast > 0)) return null;
+  const w = p.weight - 0.04 * clamp((p.fringe - 0.08) / 0.4);           // colour fringes thicken the letters
+  return p.contrast > 1.95 ? (w < 0.082 ? 'mincho_light' : w < 0.106 ? 'mincho' : w < 0.122 ? 'mincho_bold' : 'mincho_black') : (w < 0.1 ? 'gothic_light' : w < 0.142 ? 'gothic_med' : w < 0.17 ? 'gothic_bold' : 'gothic_black');
+};
+J.refStyle = (p, project) => {
+  const face = J.refFace(p), serif = face && /^mincho/.test(face);
+  let best = project.style, bd = 1e9;
+  for (const k of J.STYLE_ORDER) {
+    if (!J.randomOk(project, 'style', k)) continue;
+    const st = J.STYLES[k];
+    let d = 0, tot = 0;
+    for (const s of p.scenes) { const w = s.share || 0.1; tot += w; d += w * Math.min(...st.schemes.map((c, i) => rgbDist(c.bg, s.bg) + rgbDist(c.fg, s.fg) * 0.5 + (s.accent ? Math.min(rgbDist(c.accent, s.accent), rgbDist(c.accent2, s.accent)) * 0.4 : 0) + (i ? 0.04 : 0))); }
+    d /= tot || 1;
+    if (face && !!serif !== /^(mincho|tokumin|shippori)/.test(st.fonts.display[0])) d += 0.12;
+    if (d < bd) { bd = d; best = k; }
+  }
+  return best;
+};
+/* project.colors: the scenes of the video as this style's colour schemes (J.resolveStyle reads bg2 / fg2 … while ref is on) */
+J.refColours = p => {
+  const sc = p.scenes.filter((s, i) => !i || (s.share >= 0.08 && p.photo < 0.5)), m = sc[0], c = { enabled: true, ref: true, accentOn: true };
+  sc.forEach((s, i) => { const n = i ? String(i + 1) : ''; c['bg' + n] = s.bg; c['fg' + n] = J.fitContrast(s.fg, s.bg, 4); });
+  c.sub = J.mix(c.fg, c.bg, 0.32).toUpperCase();
+  const seen = sc.flatMap(s => [s.accent, s.accent2]).filter(Boolean), a = seen[0], b = seen.find(x => rgbDist(x, a) > 0.25);
+  // accent of the video; without one the letters' own colour, so nothing brings in a colour that was never there
+  c.accent = a || c.fg;
+  c.ghostA = a || J.mix(c.fg, c.bg, 0.45).toUpperCase();
+  c.ghostB = b || (a ? J.mix(a, c.fg, 0.5).toUpperCase() : J.mix(c.fg, c.bg, 0.65).toUpperCase());
+  return c;
+};
+
+/* cut length: the 密度 setting that comes closest; lines it cannot bring near get a cut count of their own */
+function fitTempo(project, audio, target) {
+  const med = plan => { const a = plan.cuts.filter(c => c.line >= 0 && c.layout !== 'interlude').map(c => c.end - c.start).sort((x, y) => x - y); return a.length ? a[a.length >> 1] : 0; };
+  const err = m => Math.abs(Math.log(Math.max(0.05, m) / target));
+  let best = null;
+  for (const density of [0, 0.2, 0.4, 0.6, 0.8, 1]) {
+    const P = Object.assign({}, project, { fx: Object.assign({}, project.fx, { density }) }), plan = J.plan(P, audio), e = err(med(plan));
+    if (!best || e < best.e - 0.02) best = { e, density, plan };
+  }
+  const overrides = Object.assign({}, project.overrides);
+  if (best.e > 0.2) for (const L of best.plan.lines) {
+    const o = overrides[L.index]; if (L.interlude || (o && (o.lock || o.cutTime))) continue;
+    const letters = [...String(L.text || '').replace(/\s/g, '')].length; if (!letters) continue;
+    overrides[L.index] = Object.assign({}, o, { cuts: clamp(Math.round((L.visEnd - L.start) / target), 1, Math.min(12, Math.max(1, Math.ceil(letters / 2)))) });
+  }
+  return { density: best.density, overrides };
+}
+
+/* → the settings to put on the project (same shape as J.omakase). rnd only decides the seed and the few extra parts,
+   so pressing the button again gives another cut of the same look */
+J.followReference = (project, prof, { take = J.REF_TAKE, rnd = Math.random, audio = null } = {}) => {
+  const p = J.cleanReference(prof); if (!p) return null;
+  const want = refFxFor(project, p, take), mood = J.refMood(p, project), out = { seed: Math.floor(rnd() * 1e9), fx: want };
+  if (take.motion) out.mood = mood;
+  if (take.colour) { out.style = J.refStyle(p, project); out.colors = J.refColours(p); }
+  const face = take.letters ? J.refFace(p) : null;
+  if (take.letters) out.fonts = face ? { display: face, serif: face } : {};
+  // which parts may be used
+  const on = {}, ok = g => k => J.randomOk(project, g, k), shape = p.aspect < 1 ? 'p' : 'l';
+  const only = (g, keys, min, always = []) => {
+    const all = J.order(g).filter(k => !(J.registry(g)[k] || {}).special), use = new Set([...always, ...keys]);
+    const rest = all.filter(k => ok(g)(k) && !use.has(k) && (J.registry(g)[k].tags || []).includes(mood));
+    while (use.size < min && rest.length) use.add(rest.splice(Math.floor(rnd() * rest.length), 1)[0]);
+    on[g] = Object.fromEntries(all.map(k => [k, use.has(k)]));
+  };
+  if (take.letters && p.places.length >= 2) only('layout', J.refNearest('layout', p.places, ok('layout'), shape).slice(0, 14), 6);
+  if (take.motion) {
+    if (p.enters.length >= 2) only('enter', J.refNearest('enter', p.enters, ok('enter')).slice(0, 12), 5, ['cut']);
+    const M = J.MOODS[mood], suits = g => J.taggedWith(g, mood).filter(ok(g));
+    only('exit', [...(M.exit || []).filter(ok('exit')), ...suits('exit')], 5, ['cut']);
+    only('hold', suits('hold').filter(k => !(M.noHold || []).includes(k)), 3, ['still']);
+    only('decor', suits('decor'), 6); only('treat', suits('treat'), 4, ['none']); only('bg', suits('bg'), 4, ['none']);
+    only('cam', suits('cam'), 3, ['push']); only('fx', suits('fx'), 4); only('trans', suits('trans'), 3);
+  }
+  out.enabled = Object.assign({}, project.enabled, on);
+  // as with おまかせ: locked lines and hand-set cut times stay, other per-line picks give way
+  out.overrides = {};
+  for (const [i, o] of Object.entries(project.overrides || {})) if (o.lock) out.overrides[i] = o; else if (o.cutTime) out.overrides[i] = { cutTime: o.cutTime };
+  if (take.tempo) { const t = fitTempo(Object.assign({}, project, out), audio, p.shot); out.fx.density = t.density; out.overrides = t.overrides; }
+  return out;
+};
+function refFxFor(project, p, take) {
+  const fx = Object.assign({}, project.fx), f = J.refFx(p);
+  if (take.motion) for (const k of ['motion', 'glitch', 'chroma', 'decor', 'texture', 'flash', 'koma', 'onTwos']) if (f[k] != null) fx[k] = f[k];
+  if (take.colour) fx.bgSwitch = f.bgSwitch;
+  return fx;
+}
 })();
 
 /* ============================================================
@@ -59465,6 +59976,80 @@ function bindPuppet() {
   document.querySelectorAll('[data-pup]').forEach(el => el.addEventListener(el.type === 'range' ? 'input' : 'change', () => setPuppet(el.dataset.pup, el.type === 'checkbox' ? el.checked : el.type === 'range' ? +el.value / 100 : el.value)));
 }
 
+/* ---------------- 参考動画に寄せる: read a video's editing style and set the project up like it (src/08c, 08e) ---------------- */
+const RV = { name: '', prof: null, job: null, take: Object.assign({}, J.REF_TAKE) }, RV_KEY = 'jizura.reference';
+function buildReferenceUI() {
+  const chk = (k, label) => `<label class="check"><input type="checkbox" data-rv="${k}"><span>${label}</span></label>`;
+  document.querySelectorAll('.rv-host').forEach(h => {
+    h.innerHTML = `<h3>参考動画に寄せる</h3><div class="row rv-pick"><label class="file small">参考動画を選ぶ<input type="file" accept="video/*" class="rv-file"></label><span class="rv-name muted mono"></span><button type="button" class="ghost small rv-clear" aria-label="参考動画の読み取り結果を消す">✕</button></div>`
+      + `<div class="rv-run" hidden><div class="progress"><i class="rv-bar"></i></div><div class="row rv-state"><span class="rv-pct muted mono"></span><button type="button" class="ghost small rv-stop">読み取りをやめる</button></div></div>`
+      + `<div class="rv-done" hidden><div class="now rv-found"></div><div class="rv-take">${chk('colour', '色を寄せる')}${chk('letters', '文字の置き方と書体を寄せる')}${chk('motion', '動きと仕上げを寄せる')}${chk('tempo', '切り替えの速さを寄せる')}</div>`
+      + `<button type="button" class="primary rv-go">この動画に寄せて作り直す</button></div>`
+      + `<p class="note">手持ちの動画ファイルから、色・文字の置き方・動き・切り替えの速さを読み取り、字面にある部品で近い見た目にします。まったく同じ動画にはなりません。動画はこのブラウザの中だけで使われます。</p>`;
+  });
+}
+function referenceFound(p) {
+  const row = (k, v) => `<div class="now-row"><span class="k">${k}</span><span class="v">${v}</span></div>`, F = J.refFx(p), face = J.refFace(p);
+  const cols = [...new Set(p.scenes.flatMap(s => [s.bg, s.fg, s.accent]).filter(Boolean))].slice(0, 7);
+  const level = v => (v < 0.34 ? '控えめ' : v < 0.67 ? 'ふつう' : '強め');
+  const size = p.places.length ? p.places.map(v => v[5]).sort((a, b) => a - b)[p.places.length >> 1] : null;
+  return (p.crop ? row('見た範囲', '画面録画の中の動画部分だけ') : '') + row('見つけた色', `<span class="swatches">${swatchHTML(cols)}</span>`)
+    + row('切り替え', `約 ${p.shot.toFixed(1)} 秒ごと`)
+    + row('文字の形', face ? (/^mincho/.test(face) ? '明朝系' : 'ゴシック系') : '読み取れませんでした')
+    + row('文字の大きさ', size == null ? '読み取れませんでした' : size < 0.1 ? '小さめ' : size < 0.22 ? '中くらい' : '大きめ')
+    + row('動き', level(F.motion)) + row('色ズレ', level(F.chroma)) + row('ざらつき', level(F.texture)) + (p.photo > 0.4 ? row('実写の場面', '色と速さだけ反映します') : '');
+}
+function syncReference() {
+  const all = (q, f) => document.querySelectorAll('.rv-host ' + q).forEach(f), busy = !!RV.job;
+  all('.rv-name', el => { el.textContent = RV.name; el.title = RV.name; });
+  all('.rv-clear', el => { el.hidden = busy || !RV.prof; });
+  all('.rv-run', el => { el.hidden = !busy; });
+  all('.rv-done', el => { el.hidden = busy || !RV.prof; });
+  all('.rv-file', el => { el.disabled = busy; });
+  all('.rv-found', el => { el.innerHTML = RV.prof ? referenceFound(RV.prof) : ''; });
+  all('[data-rv]', el => { el.checked = !!RV.take[el.dataset.rv]; });
+  all('.rv-go', el => { el.disabled = !Object.values(RV.take).some(Boolean); });
+}
+async function loadReference(f) {
+  if (!f || S.exporting || S.tap || RV.job) return;
+  pause();
+  const job = RV.job = new AbortController(), was = RV.name; RV.name = f.name || '';
+  const show = p => document.querySelectorAll('.rv-host').forEach(h => { h.querySelector('.rv-bar').style.width = (p * 100).toFixed(1) + '%'; h.querySelector('.rv-pct').textContent = Math.round(p * 100) + '%'; });
+  show(0); syncReference();
+  let prof = null, err = null;
+  try { prof = await J.scanReference(f, { onProgress: show, signal: job.signal }); } catch (e) { err = e; }
+  RV.job = null;
+  if (!prof) {
+    RV.name = was; syncReference();
+    const why = err && err.ref;
+    toast(why === J.REF_ERR.stop ? '読み取りをやめました' : why === J.REF_ERR.short ? '動画が短すぎます。1.5秒以上の動画で試してください' : 'この動画は読み込めませんでした。MP4（H.264）で試してください');
+    return;
+  }
+  RV.prof = prof; saveReference(); syncReference(); followReference();
+}
+function followReference() {
+  if (!RV.prof || S.exporting || S.tap) return;
+  const keepE = lockedEnabled(), keepP = lockedParams(), r = J.followReference(S.project, RV.prof, { take: RV.take, audio: audioLike() });
+  if (!r) return;
+  remember();
+  Object.assign(S.project, r);
+  restoreEnabled(keepE); restoreParams(keepP);
+  fontKey = ''; syncUI(); replan(); commit();
+  toast('参考動画に寄せました（◀ で前の案に戻せます）', r.colors ? [r.colors.bg, r.colors.fg, r.colors.accent] : null);
+  restartPreview();
+}
+function saveReference() { try { if (RV.prof) localStorage.setItem(RV_KEY, JSON.stringify({ name: RV.name, prof: RV.prof, take: RV.take })); else localStorage.removeItem(RV_KEY); } catch (e) {} }
+function bindReference() {
+  try { const o = JSON.parse(localStorage.getItem(RV_KEY) || 'null'); if (o && (RV.prof = J.cleanReference(o.prof))) { RV.name = String(o.name || '').slice(0, 200); for (const k of Object.keys(RV.take)) if (o.take && o.take[k] === false) RV.take[k] = false; } } catch (e) {}
+  buildReferenceUI(); syncReference();
+  const all = (q, ev, f) => document.querySelectorAll('.rv-host ' + q).forEach(el => el.addEventListener(ev, () => f(el)));
+  all('.rv-file', 'change', el => { const f = el.files && el.files[0]; el.value = ''; loadReference(f); });
+  all('.rv-stop', 'click', () => { if (RV.job) RV.job.abort(); });
+  all('.rv-clear', 'click', () => { RV.prof = null; RV.name = ''; saveReference(); syncReference(); });
+  all('[data-rv]', 'change', el => { RV.take[el.dataset.rv] = el.checked; saveReference(); syncReference(); });
+  all('.rv-go', 'click', followReference);
+}
+
 // preview only: dotted outline of the centre that 中央を空ける keeps free (never in exports)
 function drawCenterGuide(ctx, k) {
   const P = S.plan, z = P.zones; if (!z) return;
@@ -61473,7 +62058,7 @@ function bind() {
   });
   window.addEventListener('resize', () => { sizeViewport(); drawTimeline(); });
   if (window.ResizeObserver) new ResizeObserver(() => { sizeViewport(); drawTimeline(); }).observe($('viewport'));
-  bindPuppet();
+  bindReference(); bindPuppet();
   bindFollow();
   bindDrop();
 }

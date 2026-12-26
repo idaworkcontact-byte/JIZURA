@@ -397,6 +397,13 @@ button.small.primary { padding: 4px 12px; }
 .ref-box .ref-mode { width: auto; padding: 3px 6px; font-size: 12px; }
 .ref-box .ref-alpha { width: 72px; }
 
+.rv-host .rv-name { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
+.rv-host .row { gap: 6px; }
+.rv-host .rv-state { justify-content: space-between; margin-top: 6px; }
+.rv-host .rv-run, .rv-host .rv-done { margin-top: 10px; }
+.rv-host .rv-take { margin: 10px 0 4px; }
+.rv-host .rv-go { width: 100%; }
+
 .pup-host .pup-name { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
 .pup-host .row { gap: 6px; margin-bottom: 8px; }
 .pup-host .pup-opts .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 10px; }
