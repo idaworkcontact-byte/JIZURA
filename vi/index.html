@@ -427,6 +427,15 @@ button.small.primary { padding: 4px 12px; }
 .rv-host .rv-take { margin: 10px 0 4px; }
 .rv-host .rv-go { width: 100%; }
 
+.ft-host .row { gap: 6px; margin-bottom: 8px; }
+.ft-host .ft-count { font-size: 11px; }
+.ft-host .ft-list { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.ft-host .ft-list:empty { display: none; }
+.ft-host .ft-list button { position: relative; padding: 0; width: 60px; height: 40px; overflow: hidden; border-radius: 4px; }
+.ft-host .ft-list canvas { display: block; width: 100%; height: 100%; }
+.ft-host .ft-list i { position: absolute; top: 0; right: 0; padding: 0 4px; font: 10px/15px sans-serif; color: #fff; background: rgba(0, 0, 0, 0.7); }
+.ft-host .ft-opts .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 10px; }
+.ft-host .note { margin-bottom: 0; }
 .pup-host .pup-name { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
 .pup-host .row { gap: 6px; margin-bottom: 8px; }
 .pup-host .pup-opts .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 10px; }
@@ -689,6 +698,7 @@ button.small.primary { padding: 4px 12px; }
           </div>
         </div>
         <div class="easy-sec rv-host"></div>
+        <div class="easy-sec ft-host"></div>
         <div class="easy-sec pup-host"></div>
         <div class="easy-sec">
           <h3>Xuất bản</h3>
@@ -733,6 +743,7 @@ button.small.primary { padding: 4px 12px; }
       <div class="tabpane" data-pane="style">
         <div id="styleGrid" class="style-grid"></div>
         <div class="rv-host"></div>
+        <div class="ft-host"></div>
         <h3>Cài đặt phông chữ</h3>
         <div id="fontRoles"></div>
         <div class="row" style="margin-top:8px">
@@ -1185,6 +1196,7 @@ J.fontsOfPlan = (plan) => {
     if (typeof v === 'string' && J.FONTS[v]) set.add(v);
     else if (Array.isArray(v)) v.forEach(x => { if (typeof x === 'string' && J.FONTS[x]) set.add(x); });
   }
+  if (J.footageFonts) J.footageFonts(plan).forEach(k => set.add(k));
   const out = [...set].filter(k => J.FONTS[k]);
   if ((plan.cuts || []).some(c => c.weightGrow)) out.push('@var');     // 太さ: the variable Noto Sans / Serif JP
   return out;
@@ -3604,6 +3616,7 @@ J.defaultProject = () => ({
   timing: { bpm: 0, offset: 0.4, snap: true, tail: 0.9, lastDur: 0, tailFixed: false, lineTimes: {}, lineScale: 1 },
   fadeOut: { video: 0, audio: 0 },
   puppet: null,                   // 紙人形（ペープサート）: J.defaultPuppet() once a picture is chosen
+  footage: null,                  // 自分の動画・写真: J.defaultFootage() once a file is chosen
   overrides: {},
   locks: { tech: {}, params: {} },   // groups and values Randomize / Shuffle must not change (UI side only)
   colors: { enabled: false },
@@ -3918,6 +3931,7 @@ J.plan = (project, audio) => {
     lang: J.resolveLang ? J.resolveLang(project) : 'ja',   // 歌詞の言語 (auto → detected)
   };
   if (project.puppet && project.puppet.on && J.cleanPuppet) plan.puppet = J.cleanPuppet(project.puppet);   // 紙人形
+  if (project.footage && project.footage.on && J.cleanFootage) plan.footage = J.cleanFootage(project.footage);   // 自分の動画・写真
   if (J.setLang) J.setLang(plan.lang);                     // chunking + measuring below use this language
   if (J.setTypeset) J.setTypeset(plan.typeset);
   const beats = plan.beats;
@@ -5124,6 +5138,91 @@ J.refEnter = (frames, settled) => {
   return v.map(x => +x.toFixed(3));
 };
 
+/* ---- how the footage of a video is handled: J.cleanBoard entries, one per shot ---- */
+const boxOf = f => f.w * f.h, chan = (f, c) => { let s = 0; for (let i = c; i < f.px.length; i += 4) s += f.px[i]; return s / boxOf(f) / 255; };
+/* panels side by side (or stacked): two straight seams that run through the whole frame */
+function seams(f, tall) {
+  const L = tall ? f.h : f.w, C = tall ? f.w : f.h, at = [];
+  const v = (l, c) => (tall ? l * f.w + c : c * f.w + l) * 4, d = (a, b) => Math.abs(f.px[a] - f.px[b]) + Math.abs(f.px[a + 1] - f.px[b + 1]) + Math.abs(f.px[a + 2] - f.px[b + 2]);
+  for (let l = Math.round(L * 0.12); l < L * 0.88; l++) { let n = 0; for (let c = 0; c < C; c++) if (d(v(l - 1, c), v(l + 1, c)) > 66) n++; if (n > C * 0.86) { if (at.length && l - at[at.length - 1] < 5) at[at.length - 1] = l; else at.push(l); } }
+  return at.length === 2 && at[1] - at[0] > L * 0.18;
+}
+/* letters standing alone on a plain ground: the edge of the frame is empty */
+function island(f) {
+  let n = 0, all = 0; for (let y = 0; y < f.h; y++) for (let x = 0; x < f.w; x++) if (x < 2 || y < 2 || x >= f.w - 2 || y >= f.h - 2) { all++; if (f.ink[y * f.w + x] > 60) n++; }
+  return f.share > 0.55 && n < all * 0.03;
+}
+/* the way from A (before) to B (after) through the frames between them */
+function wayIn(A, mids, B) {
+  const red = f => chan(f, 0) - (chan(f, 1) + chan(f, 2)) / 2, base = Math.max(A.lum, B.lum), gap = pixelDiff(A, B);
+  if (mids.some(f => f.lum > 0.72 && f.lum > base + 0.2)) return { t: 'flash' };
+  if (mids.some(f => red(f) > Math.max(red(A), red(B)) + 0.13)) return { t: 'leak' };
+  if (gap < 0.06) return { t: 'cut' };
+  let soft = 0, tiles = 0, slide = 0, dir = 1;
+  for (const f of mids) {
+    // a blend of both pictures all over the frame, or each block taken from one of them (or white)?
+    let ab = 0, bb = 0; for (let i = 0; i < f.px.length; i += 4) for (let c = 0; c < 3; c++) { const d = B.px[i + c] - A.px[i + c]; ab += (f.px[i + c] - A.px[i + c]) * d; bb += d * d; }
+    const k = ab / Math.max(1, bb); let res = 0; for (let i = 0; i < f.px.length; i += 4) for (let c = 0; c < 3; c++) res += Math.abs(f.px[i + c] - A.px[i + c] - k * (B.px[i + c] - A.px[i + c]));
+    if (k > 0.15 && k < 0.85 && res / boxOf(f) / 765 < gap * 0.35) { soft++; continue; }
+    let a = 0, b = 0, w = 0, n = 0; const S = 8;
+    for (let y = 0; y + S <= f.h; y += S) for (let x = 0; x + S <= f.w; x += S) {
+      let da = 0, db = 0, lum = 0; for (let q = 0; q < S; q += 2) for (let p = 0; p < S; p += 2) { const i = ((y + q) * f.w + x + p) * 4; for (let c = 0; c < 3; c++) { da += Math.abs(f.px[i + c] - A.px[i + c]); db += Math.abs(f.px[i + c] - B.px[i + c]); lum += f.px[i + c]; } }
+      da /= 48; db /= 48; lum /= 48; n++; if (Math.min(da, db) < 22) { if (da < db) a++; else b++; } else if (lum > 225) w++;
+    }
+    if (a > n * 0.12 && b + w > n * 0.12 && a + b + w > n * 0.8) { tiles++; continue; }
+    // the old picture leaves sideways while the new one follows it: clearly closer than either picture standing still
+    const rest = Math.min(pixelDiff(f, A), pixelDiff(f, B));
+    for (const s of [-1, 1]) for (let q = 2; q <= 8; q++) {
+      const off = Math.round(f.w * q / 10); let e = 0, m = 0;
+      for (let y = 0; y < f.h; y += 3) for (let x = 0; x < f.w; x += 3) { const xa = x + s * off, src = xa >= 0 && xa < f.w ? A : B, xs = src === A ? xa : xa - s * f.w, i = (y * f.w + x) * 4, j = (y * f.w + xs) * 4; e += Math.abs(f.px[i] - src.px[j]) + Math.abs(f.px[i + 1] - src.px[j + 1]) + Math.abs(f.px[i + 2] - src.px[j + 2]); m++; }
+      if (e / m / 765 < Math.min(gap * 0.4, rest * 0.55)) { slide++; dir = s; q = 9; }
+    }
+  }
+  return soft >= 2 || (soft && soft === mids.length) ? { t: 'dissolve' } : tiles ? { t: 'tiles' } : slide ? { t: 'slide', d: dir } : { t: 'cut' };
+}
+/* camera move from A to B: zoom and drift (shares of the frame) that explain B best; moving people alone do not count */
+function camera(A, B) {
+  const g = f => f.grey || (f.grey = Float32Array.from({ length: boxOf(f) }, (_, k) => f.px[k * 4] * 0.3 + f.px[k * 4 + 1] * 0.6 + f.px[k * 4 + 2] * 0.1)), a = g(A), b = g(B), w = A.w, h = A.h;
+  const err = (z, dx, dy) => {
+    let e = 0, n = 0;
+    for (let y = 8; y < h - 8; y += 2) for (let x = 8; x < w - 8; x += 2) {
+      const sx = (x - w / 2 - dx) / z + w / 2, sy = (y - h / 2 - dy) / z + h / 2, x0 = Math.floor(sx), y0 = Math.floor(sy); if (x0 < 0 || y0 < 0 || x0 >= w - 1 || y0 >= h - 1) continue;
+      const u = sx - x0, v = sy - y0, k = y0 * w + x0, s = (a[k] * (1 - u) + a[k + 1] * u) * (1 - v) + (a[k + w] * (1 - u) + a[k + w + 1] * u) * v;
+      e += Math.min(40, Math.abs(s - b[y * w + x])); n++;
+    }
+    return e / Math.max(1, n);
+  };
+  const e0 = err(1, 0, 0); let best = [1, 0, 0], be = e0;
+  for (const z of [0.92, 0.96, 1, 1.04, 1.08]) for (let R = z === 1 ? 22 : 6, dy = -R; dy <= R; dy += 2) for (let dx = -R; dx <= R; dx += 2) { const e = err(z, dx, dy); if (e < be) { be = e; best = [z, dx, dy]; } }
+  for (const [sz, sd] of [[0.02, 1], [0.01, 0.5]]) { const [z, x, y] = best; for (const p of [-1, 0, 1]) for (const q of [-1, 0, 1]) for (const r of [-1, 0, 1]) { const c = [z + p * sz, x + q * sd, y + r * sd], e = err(...c); if (e < be) { be = e; best = c; } } }
+  return e0 > 1.2 && be < e0 * 0.72 ? { z: best[0] - 1, x: best[1] / w, y: best[2] / h } : { z: 0, x: 0, y: 0 };
+}
+J.refBoard = windows => {
+  const out = [];
+  for (const fr of windows) {
+    const ss = J.refShots(fr);
+    ss.forEach((s, k) => {
+      const n = s.b - s.a, mid = fr[Math.min(s.b - 1, s.a + Math.max(1, Math.round(n * 0.6)))];
+      if (mid.amount < 0.004) return;                        // an empty moment
+      const m = island(mid) ? 'fill' : seams(mid, mid.h > mid.w) ? 'split' : 'full', e = { m, t: 'cut', d: 1, z: 0, x: 0, y: 0 };
+      if (k > 0 && m === 'full') {
+        const p = ss[k - 1], ia = Math.max(p.a, s.a - 4), ib = Math.min(s.b - 1, s.a + 4);
+        Object.assign(e, wayIn(fr[ia], fr.slice(ia + 1, ib), fr[ib]));
+      }
+      if (m === 'full' && n >= 6) {                          // away from both cuts, over up to a second
+        const a = s.a + Math.min(4, n >> 2), b = Math.min(s.b - 2, a + RATE), sec = (b - a) / RATE;
+        if (sec >= 0.3) {
+          // a steady move is about half done at half time; a jump is a leftover of the cut, not a camera move
+          const c = camera(fr[a], fr[b]), half = c.z || c.x || c.y ? camera(fr[a], fr[(a + b) >> 1]) : c;
+          for (const q of ['z', 'x', 'y']) if (half[q] / c[q] > 0.2 && half[q] / c[q] < 0.8) e[q] = +(c[q] / sec).toFixed(3);
+        }
+      }
+      out.push(e);
+    });
+  }
+  return out.slice(0, 40);
+};
+
 /* small frames (in order, RATE per second) + a few reading-size frames -> profile */
 J.refProfile = ({ windows, stills, hold, duration, width, height, crop }) => {
   const shots = []; let flashes = 0, secs = 0, turns = 0, pairs = 0; const moves = [];
@@ -5151,7 +5250,7 @@ J.refProfile = ({ windows, stills, hold, duration, width, height, crop }) => {
     places: flat.map(s => s.place), enters: shots.map(s => s.enter).filter(Boolean),
     move: mean(moves), flash: flashes / Math.max(1, secs) * 60, hold,
     fringe: mean(flat.map(s => s.fringe)), grain: median(stills.map(s => s.grain)), small: flat.length ? median(flat.map(s => s.small || 0)) : 0,
-    weight: upper(faces.map(f => f.weight)), contrast: median(faces.map(f => f.contrast)),
+    weight: upper(faces.map(f => f.weight)), contrast: median(faces.map(f => f.contrast)), board: J.refBoard(windows),
   });
 };
 const hexOf = c => J.toHex(c[0], c[1], c[2]);
@@ -5183,7 +5282,7 @@ J.cleanReference = p => {
   if (!scenes.length) return null;
   return { v: 1, duration: num(p.duration, 0, 1e6), aspect: num(p.aspect, 0.2, 5, 16 / 9), crop: p.crop === true, cuts: num(p.cuts, 0, 1e4), secs: num(p.secs, 0, 1e4), shot: num(p.shot, 0.1, 60, 2), quick: num(p.quick, 0, 1), photo: num(p.photo, 0, 1),
     scenes, turn: num(p.turn, 0, 1), places: vecs(p.places, 8), enters: vecs(p.enters, 10), move: num(p.move, 0, 1), flash: num(p.flash, 0, 600), hold: [0, 8, 12].includes(p.hold) ? p.hold : null,
-    fringe: num(p.fringe, 0, 1), grain: num(p.grain, 0, 50), small: num(p.small, 0, 500), weight: num(p.weight, 0, 1), contrast: num(p.contrast, 0, 20) };
+    fringe: num(p.fringe, 0, 1), grain: num(p.grain, 0, 50), small: num(p.small, 0, 500), weight: num(p.weight, 0, 1), contrast: num(p.contrast, 0, 20), board: J.cleanBoard(p.board) };
 };
 
 /* pictures per second the movement was drawn at, from samples 1/24 s apart: every one, every other, every third */
@@ -5379,6 +5478,12 @@ function fitTempo(project, audio, target) {
   return { density: best.density, overrides };
 }
 
+/* 自分の動画・写真: scenes, ways in and camera moves in the order of the video. A video of letters only has nothing to say here */
+J.refFootage = (p, was) => {
+  const b = p.board || []; if (!b.some(e => e.m !== 'fill')) return null;
+  return J.cleanFootage(Object.assign({}, was, { mode: 'auto', move: 'auto', trans: 'auto', board: b }));
+};
+
 /* → the settings to put on the project (same shape as J.omakase). rnd only decides the seed and the few extra parts,
    so pressing the button again gives another cut of the same look */
 J.followReference = (project, prof, { take = J.REF_TAKE, rnd = Math.random, audio = null } = {}) => {
@@ -5388,6 +5493,7 @@ J.followReference = (project, prof, { take = J.REF_TAKE, rnd = Math.random, audi
   if (take.colour) { out.style = J.refStyle(p, project); out.colors = J.refColours(p); }
   const face = take.letters ? J.refFace(p) : null;
   if (take.letters) out.fonts = face ? { display: face, serif: face } : {};
+  if (take.motion) { const f = J.refFootage(p, project.footage); if (f) out.footage = f; }
   // which parts may be used
   const on = {}, ok = g => k => J.randomOk(project, g, k), shape = p.aspect < 1 ? 'p' : 'l';
   const only = (g, keys, min, always = []) => {
@@ -5495,6 +5601,16 @@ class Renderer {
     ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1; ctx.filter = 'none';
     ctx.clearRect(0, 0, cw, ch);
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    // ---------- 自分の動画・写真: the user's clips carry the whole frame (key / transparent output keeps the lettering only) ----------
+    if (J.footageOn && !opt.transparent && !opt.glyphLog && J.footageOn(plan)) {
+      ctx.restore();
+      J.drawFootage(ctx, plan, t);
+      ctx.save();
+      if (plan.puppet && J.puppetArt && !opt.noPuppet) J.drawPuppet(ctx, plan, tq, scale);
+      ctx.restore();
+      if (!opt.noPost && plan.fadeOut && plan.fadeOut.video > 0) this.fadeFinish(ctx, plan, t, null, opt);
+      return;
+    }
     // ---------- background ----------
     const key = plan.keyBg && J.KEY_BG && J.KEY_BG[plan.keyBg] ? plan.keyBg : null;   // 合成用: white-on-black, finished in keyFinish()
     if (key && !opt.transparent) { ctx.fillStyle = '#000000'; ctx.fillRect(0, 0, W, H); }
@@ -6165,6 +6281,276 @@ J.drawPuppet = (ctx, plan, t, scale) => {
 })();
 
 /* ============================================================
+   JIZURA — 自分の動画・写真 (footage): the user's own clips and pictures under, inside and between the lyrics
+   Settings live in project.footage (→ plan.footage); the files stay outside the plan, in J.footage.clips.
+   Every cut of the plan becomes a scene:
+     fill     the words are windows onto a clip, on black           split    panels of different clips open one after another
+     title    a big headline over a clip                            caption  a clip with the words small below
+   and has a way in (cut / flash / tiles / leak / dissolve / slide) and a slow camera move.
+   A storyboard (board) read from a reference video gives the order; without one a default order is used.
+   ============================================================ */
+(() => {
+'use strict';
+const mk = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
+const clamp = J.clamp, E = J.E;
+J.FOOTAGE_MODES = ['auto', 'fill', 'split', 'title', 'caption'];
+J.FOOTAGE_MOVES = ['auto', 'still', 'in', 'out', 'pan'];
+J.FOOTAGE_TRANS = ['auto', 'cut', 'flash', 'tiles', 'leak', 'dissolve', 'slide'];
+J.FOOTAGE_GRADES = ['none', 'cinema', 'mono'];
+J.FOOTAGE_MAX = 12;
+J.defaultFootage = () => ({ on: true, mode: 'auto', move: 'auto', trans: 'auto', grade: 'cinema', board: null });
+/* storyboard entries: m scene ('fill' | 'split' | 'full'), t way in, z zoom per second, x / y drift per second (shares of the frame) */
+J.cleanBoard = b => {
+  if (!Array.isArray(b)) return null;
+  const num = (v, m) => (Number.isFinite(v) ? clamp(v, -m, m) : 0);
+  const o = b.slice(0, 40).filter(e => e && typeof e === 'object').map(e => ({ m: ['fill', 'split'].includes(e.m) ? e.m : 'full', t: J.FOOTAGE_TRANS.includes(e.t) && e.t !== 'auto' ? e.t : 'cut', d: e.d === -1 ? -1 : 1, z: num(e.z, 0.25), x: num(e.x, 0.3), y: num(e.y, 0.3) }));
+  return o.length ? o : null;
+};
+J.cleanFootage = p => {
+  const o = J.defaultFootage(); if (!p || typeof p !== 'object') return o;
+  if (typeof p.on === 'boolean') o.on = p.on;
+  for (const [k, list] of [['mode', J.FOOTAGE_MODES], ['move', J.FOOTAGE_MOVES], ['trans', J.FOOTAGE_TRANS], ['grade', J.FOOTAGE_GRADES]]) if (list.includes(p[k])) o[k] = p[k];
+  o.board = J.cleanBoard(p.board);
+  return o;
+};
+const DEFAULT_BOARD = [['fill', 'cut'], ['fill', 'cut'], ['fill', 'cut'], ['split', 'cut'], ['split', 'cut'], ['full', 'flash', 0.04], ['full', 'tiles', 0], ['full', 'cut', -0.03], ['full', 'leak', 0.04], ['full', 'dissolve', 0]].map(([m, t, z = 0]) => ({ m, t, d: 1, z, x: 0, y: 0 }));
+
+/* ---------------- the files ---------------- */
+// clip: { id, name, kind: 'video' | 'image', el, w, h, dur, poster }
+J.footage = { clips: [], onFrame: null };
+J.openFootage = async (file, id) => {
+  const isVid = /^video\//i.test(file.type || '') || /\.(mp4|webm|mov|m4v)$/i.test(file.name || ''), url = URL.createObjectURL(file);
+  const clip = { id, name: file.name || '', kind: isVid ? 'video' : 'image', el: null, w: 0, h: 0, dur: 0, poster: null, url };
+  const loaded = (el, ok, go) => new Promise((yes, no) => { const tm = setTimeout(() => no(new Error('timeout')), 30000), end = f => () => { clearTimeout(tm); f(); }; el.addEventListener(ok, end(yes), { once: true }); el.addEventListener('error', end(() => no(new Error('open'))), { once: true }); go(); });
+  try {
+    if (isVid) {
+      const v = clip.el = document.createElement('video'); v.muted = true; v.playsInline = true; v.preload = 'auto'; v.loop = true;
+      await loaded(v, 'loadeddata', () => { v.src = url; v.load(); });
+      clip.w = v.videoWidth; clip.h = v.videoHeight; clip.dur = isFinite(v.duration) ? v.duration : 0;
+      v.addEventListener('seeked', () => { if (J.footage.onFrame) J.footage.onFrame(); });
+    } else {
+      const img = new Image(); await loaded(img, 'load', () => { img.src = url; });
+      // pictures straight from a phone are far larger than any frame: keep a copy at a useful size
+      const k = Math.min(1, 2560 / Math.max(img.naturalWidth, img.naturalHeight)), c = mk(img.naturalWidth * k, img.naturalHeight * k);
+      const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(img, 0, 0, c.width, c.height);
+      clip.el = c; clip.w = c.width; clip.h = c.height;
+    }
+    if (!(clip.w > 0 && clip.h > 0)) throw new Error('open');
+    const k = 320 / Math.max(clip.w, clip.h); clip.poster = mk(clip.w * k, clip.h * k); clip.poster.getContext('2d').drawImage(clip.el, 0, 0, clip.poster.width, clip.poster.height);
+    return clip;
+  } catch (e) { J.closeFootage(clip); throw e; }
+  finally { if (!isVid) URL.revokeObjectURL(url); }
+};
+J.closeFootage = clip => { if (clip.kind === 'video' && clip.el) { try { clip.el.pause(); clip.el.removeAttribute('src'); clip.el.load(); } catch (e) {} } if (clip.url) URL.revokeObjectURL(clip.url); };
+J.footageOn = plan => !!(plan && plan.footage && plan.footage.on && J.footage.clips.length && !plan.keyBg);
+
+/* ---------------- the scenes of a plan ---------------- */
+const cache = new WeakMap();
+J.footageScenes = plan => {
+  const n = J.footage.clips.length, F = plan.footage, was = cache.get(plan);
+  if (was && was.n === n && was.F === F) return was.list;
+  const board = F.board || DEFAULT_BOARD, list = []; let clip = 0;
+  plan.cuts.forEach((cut, i) => {
+    const b = board[i % board.length], p = list[i - 1], plain = cut.layout === 'interlude';
+    const kind = F.mode !== 'auto' ? F.mode : b.m !== 'full' ? b.m : b.t === 'flash' || !p || p.mode === 'fill' || p.mode === 'split' ? 'title' : 'caption';
+    const mode = plain ? 'bare' : cut.layout === 'title' ? 'title' : kind;
+    const joined = !!p && p.mode === mode && (mode === 'split' || (mode === 'fill' && p.cut.line === cut.line)) && cut.start - p.cut.end < 0.3 && !(mode === 'split' && p.run >= 3);
+    const s = { cut, i, mode, run: joined ? p.run + 1 : 1, start: joined ? p.start : cut.start, d: b.d, z: b.z, x: b.x, y: b.y };
+    s.trans = joined || !p || mode === 'split' || cut.start - p.cut.end > 0.3 ? 'cut' : F.trans === 'auto' ? b.t : F.trans;
+    if (F.move !== 'auto') Object.assign(s, { z: F.move === 'in' ? 0.05 : F.move === 'out' ? -0.05 : 0, x: F.move === 'pan' ? 0.05 * (i % 2 ? -1 : 1) : 0, y: 0 });
+    if (joined) s.clips = p.clips; else { const k = mode === 'split' ? 3 : 1; s.clips = Array.from({ length: k }, (_, q) => (clip + q) % n); clip = (clip + k) % n; }
+    if (joined) { s.z = p.z; s.x = p.x; s.y = p.y; }
+    s.end = cut.end; if (joined) for (let q = i - 1; q >= 0 && list[q].start === s.start; q--) list[q].end = s.end;
+    s.tdur = Math.min({ flash: 0.45, tiles: 0.5, leak: 0.5, dissolve: 0.4, slide: 0.4 }[s.trans] || 0, cut.dur * 0.6);
+    list.push(s);
+  });
+  cache.set(plan, { n, F, list });
+  return list;
+};
+const sceneAt = (plan, t) => {                             // the scene on screen; between two cuts the last one stays, without its words
+  const L = J.footageScenes(plan); let r = null;
+  for (const s of L) { if (s.cut.start > t) break; r = s; }
+  return r ? { s: r, words: t < r.cut.end } : null;
+};
+const clipsAt = (plan, t) => {
+  const at = sceneAt(plan, t); if (!at) return [0];
+  const p = J.footageScenes(plan)[at.s.i - 1], use = new Set(at.s.clips);
+  if (p && t - at.s.cut.start < at.s.tdur) p.clips.forEach(k => use.add(k));
+  return [...use];
+};
+/* a clip runs on the song's clock (looping), so preview and export show the same picture at the same time */
+const clipTime = (c, t) => (c.dur > 0.1 ? ((t % c.dur) + c.dur) % c.dur : 0);
+/* export: wait until every clip of this frame shows the right picture */
+J.prepareFootage = async (plan, t, signal) => {
+  if (!J.footageOn(plan)) return;
+  await Promise.all(clipsAt(plan, t).map(k => J.footage.clips[k]).filter(c => c && c.kind === 'video').map(c => new Promise((ok, no) => {
+    const v = c.el, want = Math.min(clipTime(c, t) + 1e-3, Math.max(0, c.dur - 0.03));
+    if (!v.paused) v.pause();
+    if (Math.abs(v.currentTime - want) < 2e-3 && v.readyState >= 2 && !v.seeking) return ok();
+    const end = f => { clearTimeout(tm); v.removeEventListener('seeked', yes); v.removeEventListener('error', bad); if (signal) signal.removeEventListener('abort', yes); f(); };
+    const fail = () => { const e = new Error(`素材の動画を読み込めませんでした：${c.name}`); e.jzFatal = true; no(e); };
+    const yes = () => end(ok), bad = () => end(fail), tm = setTimeout(bad, 20000);
+    v.addEventListener('seeked', yes); v.addEventListener('error', bad); if (signal) signal.addEventListener('abort', yes);
+    v.currentTime = want;
+  })));
+};
+/* preview: clips of the scene play along, the others rest. rate = speed of the song's clock */
+J.syncFootage = (plan, t, playing, rate = 1) => {
+  const on = J.footageOn(plan) ? new Set(clipsAt(plan, t)) : new Set();
+  J.footage.clips.forEach((c, k) => {
+    if (c.kind !== 'video') return;
+    const v = c.el;
+    if (!on.has(k)) { if (!v.paused) v.pause(); return; }
+    const want = clipTime(c, t), off = Math.abs(v.currentTime - want), gap = Math.min(off, Math.abs(c.dur - off));
+    if (playing) { if (v.playbackRate !== rate) v.playbackRate = rate; if (gap > 0.25 && !v.seeking) v.currentTime = want; if (v.paused) { const p = v.play(); if (p && p.catch) p.catch(() => {}); } }
+    else { if (!v.paused) v.pause(); if (gap > 0.02 && !v.seeking) v.currentTime = Math.min(want, Math.max(0, c.dur - 0.03)); }
+  });
+};
+
+/* ---------------- drawing (device pixels: w × h) ---------------- */
+const lay = {}, layer = (k, w, h) => { const c = lay[k] || (lay[k] = mk(2, 2)); if (c.width !== w || c.height !== h) { c.width = w; c.height = h; } const x = c.getContext('2d'); x.setTransform(1, 0, 0, 1, 0, 0); x.globalAlpha = 1; x.globalCompositeOperation = 'source-over'; x.clearRect(0, 0, w, h); return x; };
+const wash = (x, op, col, a, r) => { x.globalCompositeOperation = op; x.globalAlpha = a; x.fillStyle = col; x.fillRect(...r); x.globalCompositeOperation = 'source-over'; x.globalAlpha = 1; };
+/* one clip covering the box r = [x, y, w, h]; age = seconds since the scene began */
+function putClip(x, k, r, s, age, grade, tint) {
+  const c = J.footage.clips[k]; if (!c) return;
+  const src = c.kind === 'video' && c.el.readyState < 2 ? c.poster : c.el, sw = c.kind === 'video' && src === c.el ? c.w : src.width, sh = c.kind === 'video' && src === c.el ? c.h : src.height;
+  const len = Math.max(0.5, s.end - s.start), still = c.kind === 'image' && !s.z && !s.x && !s.y, z = still ? 0.03 : s.z;   // a still picture always moves a little
+  const g = clamp(z * len, -0.3, 0.3), u = clamp(age / len), zoom = g >= 0 ? 1 + g * u : 1 - g * (1 - u);
+  const dx = clamp(s.x * len, -0.2, 0.2), dy = clamp(s.y * len, -0.2, 0.2), room = 1 + Math.max(Math.abs(dx), Math.abs(dy));
+  const f = Math.max(r[2] / sw, r[3] / sh) * zoom * room, w = sw * f, h = sh * f;
+  const cx = r[0] + r[2] / 2 + dx * r[2] * (u - 0.5), cy = r[1] + r[3] / 2 + dy * r[3] * (u - 0.5);
+  x.save(); x.beginPath(); x.rect(...r); x.clip(); x.imageSmoothingQuality = 'high';
+  try { x.drawImage(src, cx - w / 2, cy - h / 2, w, h); } catch (e) {}
+  if (tint) { wash(x, 'saturation', '#808080', 1, r); wash(x, 'soft-light', '#ffffff', 0.25, r); wash(x, 'multiply', tint, 1, r); wash(x, 'soft-light', tint, 0.5, r); }
+  else if (grade === 'cinema') { wash(x, 'saturation', '#808080', 0.22, r); wash(x, 'soft-light', '#0b6f7c', 0.5, r); wash(x, 'overlay', '#7a6a62', 0.3, r); }
+  else if (grade === 'mono') { wash(x, 'saturation', '#808080', 1, r); wash(x, 'overlay', '#777777', 0.4, r); }
+  x.restore();
+}
+const heavy = plan => { const k = (plan.style.fonts.display || [])[0], f = J.FONTS[k]; return f && (f.weight >= 700 || f.kind === 'display' || f.user) ? k : 'gothic_black'; };
+J.footageFonts = plan => (plan.footage && plan.footage.on ? [heavy(plan), 'gothic_med'] : []);
+/* 1 … 3 rows of about the same length; words of spaced languages stay whole */
+function rowsOf(text, most) {
+  const t = String(text || '').trim(), words = /\s/.test(t) ? t.split(/\s+/) : null, len = [...t].length;
+  const n = clamp(Math.ceil(len / most), 1, 3); if (n === 1) return [t];
+  const parts = words && words.length >= n ? words : [...(J.chunkText && !words ? J.chunkText(t) : [t])], bits = parts.length >= n ? parts : [...t], sep = words && bits === words ? ' ' : '';
+  // a short word without spaces breaks where a kanji / katakana follows hiragana, near the middle
+  if (n === 2 && !sep && bits.length === len) {
+    const c = [...t], at = c.map((_, i) => i).filter(i => i > 1 && i < len - 1 && /[\u3040-\u309f\u3001\u3002]/.test(c[i - 1]) && /[\u30a0-\u30ff\u3400-\u9fff]/.test(c[i])).sort((p, q) => Math.abs(p - len / 2) - Math.abs(q - len / 2))[0] || Math.ceil(len / 2);
+    return [c.slice(0, at).join(''), c.slice(at).join('')];
+  }
+  const rows = [['']], size = r => [...r.join(sep)].length; rows[0] = [];
+  for (const b of bits) { const r = rows[rows.length - 1]; if (r.length && rows.length < n && size(r) + [...b].length / 2 > len / n) rows.push([b]); else r.push(b); }
+  return rows.map(r => r.join(sep));
+}
+/* rows set as large as the box allows → { rows, px, w, font } */
+function setRows(x, font, rows, bw, bh, lead) {
+  x.font = J.fontCSS(font, 100); const w = Math.max(...rows.map(r => x.measureText(r).width), 1), px = Math.min(bw / w * 100, bh / (rows.length * lead));
+  return { rows, px, w: w * px / 100, css: J.fontCSS(font, px) };
+}
+const shade = (x, on, h) => { x.shadowColor = on ? 'rgba(0,0,0,0.55)' : 'transparent'; x.shadowBlur = on ? h * 0.02 : 0; x.shadowOffsetY = on ? h * 0.004 : 0; };
+
+function drawScene(x, plan, s, t, w, h, words, key) {
+  const lt = Math.max(0, t - s.cut.start), age = Math.max(0, t - s.start), F = plan.footage, full = [0, 0, w, h], tall = h > w, u = Math.min(w, h), text = s.cut.text || '';
+  const font = heavy(plan);
+  x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.fillStyle = '#000'; x.fillRect(0, 0, w, h);
+  if (s.mode === 'fill') {
+    if (!words || !text) return;
+    const m = layer('fill' + key, w, h), S = setRows(m, font, rowsOf(text, tall ? 5 : 9), w * (tall ? 0.86 : 0.7), h * (tall ? 0.5 : 0.46), 1.06);
+    const last = !J.footageScenes(plan)[s.i + 1] || J.footageScenes(plan)[s.i + 1].start !== s.start;
+    putClip(m, s.clips[0], full, Object.assign({}, s, { x: s.x || 0.05 }), age, F.grade);
+    wash(m, 'soft-light', '#ffffff', 0.35, full); wash(m, 'screen', '#5c5c5c', 1, full);      // dark footage still has to read as letters on black
+    m.globalCompositeOperation = 'destination-in'; m.font = S.css; m.textAlign = 'center'; m.textBaseline = 'middle'; m.fillStyle = '#fff';
+    // all rows in one go: destination-in keeps only what a single drawing covers
+    const l = layer('mask' + key, w, h); l.font = S.css; l.textAlign = 'center'; l.textBaseline = 'middle'; l.fillStyle = '#fff';
+    S.rows.forEach((r, i) => l.fillText(r, w / 2, h / 2 + (i - (S.rows.length - 1) / 2) * S.px * 1.06));
+    m.drawImage(l.canvas, 0, 0); m.globalCompositeOperation = 'source-over';
+    // words swap hard; the last one of the run fades away
+    x.globalAlpha = last ? clamp((s.cut.end - t) / Math.min(0.5, s.cut.dur * 0.4)) : 1; x.drawImage(m.canvas, 0, 0); x.globalAlpha = 1;
+    return;
+  }
+  if (s.mode === 'split') {
+    // the middle panel lights up, then its neighbours open from behind it, one side after the other
+    const T = Math.min(0.42, (s.end - s.start) * 0.16), tint = F.grade === 'cinema' ? ['#d9b196', null, '#c02638'] : [null, null, null];
+    const a = tall ? h * 0.32 : w * 0.315, b = tall ? h * 0.68 : w * 0.685, L = tall ? h : w, box = (p, q) => (tall ? [0, p, w, q - p] : [p, 0, q - p, h]);
+    const e1 = E.outCubic((age - T * 1.1) / T), e2 = E.outCubic((age - T * 2.3) / T);
+    if (e1 > 0) { x.save(); x.beginPath(); x.rect(...box(a * (1 - e1), a)); x.clip(); putClip(x, s.clips[0], box(0, a), s, age, F.grade, tint[0]); x.restore(); }
+    if (e2 > 0) { x.save(); x.beginPath(); x.rect(...box(b, b + (L - b) * e2)); x.clip(); putClip(x, s.clips[2], box(b, L), s, age, F.grade, tint[2]); x.restore(); }
+    const glow = 1 - clamp(age / 0.22);
+    if (glow > 0) { x.save(); x.shadowColor = '#fff'; x.shadowBlur = u * 0.06 * glow; x.fillStyle = '#fff'; x.fillRect(...box(a, b)); x.restore(); }
+    x.globalAlpha = clamp(age / 0.12); putClip(x, s.clips[1], box(a, b), s, age, F.grade); x.globalAlpha = 1;
+    if (glow > 0) wash(x, 'source-over', '#fff', glow * 0.6, box(a, b));
+    if (words && text) {
+      const S = setRows(x, font, rowsOf(text, tall ? 5 : 10), w * 0.84, h * (tall ? 0.22 : 0.3), 1.04);
+      x.save(); x.globalAlpha = clamp(lt / 0.12); x.font = S.css; x.fillStyle = '#fff'; shade(x, true, h);
+      S.rows.forEach((r, i) => x.fillText(r, w / 2, h / 2 + (i - (S.rows.length - 1) / 2) * S.px * 1.04)); x.restore();
+    }
+    return;
+  }
+  putClip(x, s.clips[0], full, s, age, F.grade);
+  if (!words || s.mode === 'bare' || !text) return;
+  if (s.mode === 'title') {
+    wash(x, 'source-over', '#000', 0.34, full);
+    let rows = rowsOf(text, tall ? 4 : 6); if (rows.length === 1 && [...text].length >= 5 && !/\s/.test(text)) rows = rowsOf(text, Math.ceil([...text].length / 2));
+    const S = setRows(x, font, rows, w * (tall ? 0.78 : 0.62), h * (tall ? 0.34 : 0.5), 0.98), a = E.outCubic(lt / 0.45), step = rows.length > 1 ? S.px * 0.32 : 0;
+    x.save(); x.globalAlpha = a; x.font = S.css; x.fillStyle = '#fff'; shade(x, true, h);
+    // rows stand off to alternate sides and sit tight, like a logo
+    rows.forEach((r, i) => x.fillText(r, w / 2 + (i % 2 ? step : -step), h * 0.48 + (i - (rows.length - 1) / 2) * S.px * 0.98 + (1 - a) * h * 0.015));
+    const whole = s.cut.line >= 0 && plan.lines[s.cut.line] ? plan.lines[s.cut.line].text : s.cut.note || '';
+    if (whole && whole !== text) { x.font = J.fontCSS('gothic_med', u * 0.034); x.globalAlpha = a * 0.9; x.fillText(whole, w / 2, h * 0.48 + rows.length * S.px * 0.49 + u * 0.09, w * 0.86); }
+    x.restore();
+    return;
+  }
+  // a soft shadow rising from the bottom keeps white words readable over clouds and white walls
+  const g = x.createLinearGradient(0, h * (tall ? 0.55 : 0.6), 0, h); g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(0.55, 'rgba(0,0,0,0.5)'); g.addColorStop(1, 'rgba(0,0,0,0.62)');
+  x.globalAlpha = clamp(lt / 0.2); x.fillStyle = g; x.fillRect(0, h * 0.5, w, h * 0.5); x.globalAlpha = 1;
+  const S = setRows(x, 'gothic_med', rowsOf(text, tall ? 10 : 18), w * 0.84, u * 0.085 * rowsOf(text, tall ? 10 : 18).length * 1.3, 1.3);
+  x.save(); x.globalAlpha = clamp(lt / 0.2); x.font = S.css; x.fillStyle = '#fff'; shade(x, true, h);
+  S.rows.forEach((r, i) => x.fillText(r, w / 2, h * (tall ? 0.76 : 0.84) + (i - (S.rows.length - 1)) * S.px * 1.3)); x.restore();
+}
+
+/* a frame of the footage edit. ctx is any canvas context; everything is drawn in device pixels */
+J.drawFootage = (ctx, plan, t) => {
+  const w = ctx.canvas.width, h = ctx.canvas.height, at = sceneAt(plan, t);
+  ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; ctx.filter = 'none';
+  if (!at) {                                               // before the first words: the first clip on its own
+    const first = plan.cuts[0]; ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, h);
+    putClip(ctx, 0, [0, 0, w, h], { start: 0, end: first ? first.start : plan.duration, z: 0.03, x: 0, y: 0 }, t, plan.footage.grade); ctx.restore(); return;
+  }
+  const s = at.s, L = J.footageScenes(plan), p = L[s.i - 1], k = s.tdur > 0 ? (t - s.cut.start) / s.tdur : 1;
+  if (k >= 1 || !p) drawScene(ctx, plan, s, t, w, h, at.words, 'B');
+  else {
+    const A = layer('A', w, h), B = layer('B', w, h);
+    drawScene(A, plan, p, Math.min(t, p.cut.end - 1e-3), w, h, true, 'A'); drawScene(B, plan, s, t, w, h, at.words, 'B');
+    mix(ctx, A.canvas, B.canvas, k, s, w, h);
+  }
+  ctx.restore();
+};
+function mix(x, A, B, k, s, w, h) {
+  const full = [0, 0, w, h];
+  if (s.trans === 'flash') { x.drawImage(B, 0, 0); wash(x, 'source-over', '#fffdf0', Math.pow(1 - k, 1.6), full); return; }
+  if (s.trans === 'dissolve') { x.drawImage(A, 0, 0); x.globalAlpha = E.inOutSine(k); x.drawImage(B, 0, 0); x.globalAlpha = 1; return; }
+  if (s.trans === 'slide') { const e = E.inOutCubic(k), d = s.d; if (h > w) { x.drawImage(A, 0, -h * e * d); x.drawImage(B, 0, h * (1 - e) * d); } else { x.drawImage(A, -w * e * d, 0); x.drawImage(B, w * (1 - e) * d, 0); } return; }
+  if (s.trans === 'leak') {                                // a warm light washes over the frame and the picture changes underneath
+    x.drawImage(k < 0.45 ? A : B, 0, 0);
+    const a = Math.sin(Math.PI * clamp(k)), cx = w * (s.d > 0 ? k * 1.3 - 0.15 : 1.15 - k * 1.3), g = x.createRadialGradient(cx, h * 0.6, 0, cx, h * 0.6, Math.max(w, h) * 0.75);
+    g.addColorStop(0, '#ff8a6a'); g.addColorStop(0.45, '#e0244a'); g.addColorStop(1, '#30000c');
+    x.globalCompositeOperation = 'screen'; x.globalAlpha = a; x.fillStyle = g; x.fillRect(0, 0, w, h); x.globalCompositeOperation = 'source-over'; x.globalAlpha = 1; return;
+  }
+  // tiles: four slightly crooked pieces flash white and settle, one corner after another
+  x.drawImage(A, 0, 0);
+  const sk = 0.035, mx = w * 0.45, my = h * 0.5, C = [[0, 0], [w, 0], [w, h], [0, h]], T = [mx + w * sk, 0], R = [w, my + h * sk], Bm = [mx - w * sk, h], Lf = [0, my - h * sk], M = [mx, my];
+  [[C[0], T, M, Lf], [Bm, M, R, C[2]], [C[3], Lf, M, Bm], [T, C[1], R, M]].forEach((q, i) => {
+    const a = clamp((k - i * 0.17) / 0.4); if (a <= 0) return;
+    x.save(); x.beginPath(); q.forEach((c, j) => (j ? x.lineTo(...c) : x.moveTo(...c))); x.closePath(); x.clip();
+    const e = E.outCubic(a), c = [(q[0][0] + q[2][0]) / 2, (q[0][1] + q[2][1]) / 2];
+    x.translate(...c); x.scale(1 + 0.12 * (1 - e), 1 + 0.12 * (1 - e)); x.translate(-c[0], -c[1]); x.drawImage(B, 0, 0); x.restore();
+    if (a < 1) { x.save(); x.beginPath(); q.forEach((v, j) => (j ? x.lineTo(...v) : x.moveTo(...v))); x.closePath(); x.globalAlpha = Math.pow(1 - a, 1.3); x.fillStyle = '#fff'; x.fill(); x.restore(); }
+  });
+}
+})();
+
+/* ============================================================
    JIZURA — audio: decode, energy envelope, onset, BPM & beat grid
    ============================================================ */
 (() => {
@@ -6416,6 +6802,13 @@ J.loadPuppetFile = async side => {
 J.forgetPuppetFile = async side => {
   try { const db = await IDB.open(); await new Promise(res => { const tx = db.transaction('files', 'readwrite'); tx.objectStore('files').delete('puppet:' + side); tx.oncomplete = res; tx.onerror = res; }); } catch (e) {}
 };
+/* 自分の動画・写真: each file on its own (as a Blob: a video is not copied through memory), plus their order */
+const idb = async (mode, f) => { const db = await IDB.open(); return new Promise((res, rej) => { const tx = db.transaction('files', mode), q = f(tx.objectStore('files')); tx.oncomplete = () => res(q && q.result); tx.onerror = tx.onabort = () => rej(tx.error); }); };
+J.saveFootageFile = async (id, file) => { try { await idb('readwrite', s => s.put({ name: file.name, type: file.type, blob: file }, 'footage:' + id)); return true; } catch (e) { return false; } };
+J.loadFootageFile = async id => { try { const r = await idb('readonly', s => s.get('footage:' + id)); return r && r.blob ? new File([r.blob], r.name || 'clip', { type: r.type || '' }) : null; } catch (e) { return null; } };
+J.forgetFootageFile = async id => { try { await idb('readwrite', s => s.delete('footage:' + id)); } catch (e) {} };
+J.saveFootageList = async ids => { try { await idb('readwrite', s => s.put(ids, 'footage-list')); } catch (e) {} };
+J.loadFootageList = async () => { try { const r = await idb('readonly', s => s.get('footage-list')); return Array.isArray(r) ? r.filter(x => typeof x === 'string').slice(0, J.FOOTAGE_MAX) : []; } catch (e) { return []; } };
 J.saveFontData = async (key, data) => {
   try { const db = await IDB.open(); await new Promise((res, rej) => { const tx = db.transaction('files', 'readwrite'); tx.objectStore('files').put({ data }, 'font:' + key); tx.oncomplete = res; tx.onerror = () => rej(tx.error); }); return true; } catch (e) { return false; }
 };
@@ -6705,6 +7098,7 @@ async function encodeMP4({ plan, project, audio, onProgress, signal, range, file
       if (signal && signal.aborted) { closeEnc(); throw new Error('Đã hủy'); }
       if (err) throw err;
       if (venc.state === 'closed') throw new Error('Bộ mã hóa đã dừng');
+      if (plan.footage) await J.prepareFootage(plan, span.t0 + i / fps, signal);
       R.frame(ctx, plan, span.t0 + i / fps, { scale, fadeEnd: span.t0 + span.dur });
       const vf = new VideoFrame(canvas, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
       try { venc.encode(vf, { keyFrame: i % (fps * 2) === 0 }); } finally { vf.close(); }
@@ -6800,6 +7194,7 @@ J.exportPNGZip = async ({ plan, project, transparent, layers, onProgress, signal
   const scale = w / plan.W;
   for (let i = 0; i < total; i += every) {
     if (signal && signal.aborted) throw new Error('Đã hủy');
+    if (plan.footage && !transparent && !layers) await J.prepareFootage(plan, span.t0 + i / fps, signal);
     const name = `jizura_${String(i).padStart(5, '0')}.png`;
     for (const layer of layers ? ['back', 'front'] : [null]) {
       R.frame(ctx, plan, span.t0 + i / fps, { scale, transparent: transparent || !!layers, layer, fadeEnd: span.t0 + span.dur });
@@ -6829,6 +7224,7 @@ J.AE_MAP = {
 J.planForAE = (plan, project, range) => {
   const clean = JSON.parse(JSON.stringify(plan, (k, v) => (k === 'energy' || k === 'buffer' || k === 'peaks' ? undefined : v)));
   clean.version = 2;
+  delete clean.footage;                                    // 自分の動画・写真 too
   delete clean.puppet;                                     // 紙人形 is drawn in the browser only
   clean.width = J.outputSize(project)[0]; clean.height = J.outputSize(project)[1];
   clean.extra = project.extra === true; clean.wa = project.wa !== false;
@@ -59948,6 +60344,7 @@ function mergeProject(p) {
   for (const [g, on] of Object.entries((p && p.locks && p.locks.tech) || {})) if (on === true && /^[\w-]+$/.test(g)) o.locks.tech[g] = true;
   for (const [k, on] of Object.entries((p && p.locks && p.locks.params) || {})) if (on === true && /^[\w-]+$/.test(k)) o.locks.params[k] = true;
   delete o.appVersion;
+  o.footage = p && p.footage ? J.cleanFootage(p.footage) : null;
   o.puppet = p && p.puppet ? J.cleanPuppet(p.puppet) : null;
   // project files are untrusted: colours must be colours, font keys plain keys (they end up in the page's HTML / CSS)
   o.colors = { enabled: !!(p && p.colors && p.colors.enabled) };
@@ -60228,6 +60625,81 @@ function bindPuppet() {
   document.querySelectorAll('[data-pup]').forEach(el => el.addEventListener(el.type === 'range' ? 'input' : 'change', () => setPuppet(el.dataset.pup, el.type === 'checkbox' ? el.checked : el.type === 'range' ? +el.value / 100 : el.value)));
 }
 
+/* ---------------- Dùng video, ảnh của bạn: the user's clips under, inside and between the words (src/09d_footage.js) ---------------- */
+const FT_OPT = {
+  mode: [['auto', 'Tự động (đổi theo cảnh)'], ['fill', 'Hình trong chữ'], ['split', 'Chia ba màn hình'], ['title', 'Tiêu đề lớn trên hình'], ['caption', 'Lời nhỏ phía dưới']],
+  move: [['auto', 'Tự động / theo video tham khảo'], ['still', 'Đứng yên'], ['in', 'Tiến gần chậm'], ['out', 'Lùi xa chậm'], ['pan', 'Trôi ngang']],
+  trans: [['auto', 'Tự động / theo video tham khảo'], ['cut', 'Cắt thẳng'], ['flash', 'Chớp trắng'], ['tiles', 'Đổi theo mảnh'], ['leak', 'Vệt sáng đỏ'], ['dissolve', 'Hòa tan'], ['slide', 'Đẩy ngang']],
+  grade: [['cinema', 'Màu điện ảnh'], ['none', 'Giữ nguyên'], ['mono', 'Đen trắng']],
+};
+let footageBusy = false;
+function buildFootageUI() {
+  const sel = (k, label) => `<label class="field">${label}<select data-ft="${k}">${FT_OPT[k].map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select></label>`;
+  document.querySelectorAll('.ft-host').forEach(h => {
+    h.innerHTML = `<h3>Dùng video, ảnh của bạn</h3><div class="row"><label class="file small">Chọn video / ảnh<input type="file" accept="video/*,image/*" multiple class="ft-file"></label><span class="ft-count muted mono"></span></div><div class="ft-list"></div>`
+      + `<div class="ft-opts" hidden><label class="check"><input type="checkbox" data-ft="on"><span>Dựng bằng video, ảnh này</span></label>`
+      + `<div class="fields">${sel('mode', 'Cách hiển thị')}${sel('move', 'Chuyển động hình')}${sel('trans', 'Chuyển cảnh hình')}${sel('grade', 'Tông màu hình')}</div></div>`
+      + `<p class="note">Tối đa 12 tệp. Thứ tự cảnh, chuyển động và chuyển cảnh đọc từ video tham khảo được áp dụng cho các tệp chọn ở đây. Không dùng âm thanh của tệp. Tệp không rời khỏi trình duyệt này.</p>`;
+  });
+}
+function syncFootageUI() {
+  const F = J.cleanFootage(S.project.footage), C = J.footage.clips;
+  document.querySelectorAll('.ft-opts').forEach(el => { el.hidden = !C.length; });
+  document.querySelectorAll('.ft-count').forEach(el => { el.textContent = C.length ? `${C.length} / ${J.FOOTAGE_MAX}` : ''; });
+  document.querySelectorAll('.ft-file').forEach(el => { el.disabled = footageBusy; });
+  document.querySelectorAll('[data-ft]').forEach(el => { const v = F[el.dataset.ft]; if (el.type === 'checkbox') el.checked = v; else el.value = v; });
+  document.querySelectorAll('.ft-list').forEach(el => {
+    el.textContent = '';
+    C.forEach((c, i) => {
+      const b = document.createElement('button'), k = document.createElement('canvas'), x = k.getContext('2d'), f = Math.max(96 / c.poster.width, 64 / c.poster.height);
+      k.width = 96; k.height = 64; x.drawImage(c.poster, (96 - c.poster.width * f) / 2, (64 - c.poster.height * f) / 2, c.poster.width * f, c.poster.height * f);
+      b.type = 'button'; b.title = c.name; b.setAttribute('aria-label', 'Bỏ hình này'); b.append(k); b.insertAdjacentHTML('beforeend', '<i aria-hidden="true">✕</i>');
+      b.addEventListener('click', () => removeFootage(i)); el.append(b);
+    });
+  });
+}
+function applyFootage() {
+  S.plan.footage = S.project.footage && S.project.footage.on ? S.project.footage : null;      // nothing else in the plan depends on it
+  ensureFonts(); syncFootageUI(); S.need = true;
+}
+function setFootage(k, v) { S.project.footage = J.cleanFootage(Object.assign({}, S.project.footage, { [k]: v })); applyFootage(); autosave(); }
+async function addFootage(files, restored) {
+  if (S.exporting || S.tap || footageBusy) return;
+  const C = J.footage.clips, list = [...files], room = J.FOOTAGE_MAX - C.length; let bad = 0, lost = false, added = 0;
+  footageBusy = true; syncFootageUI();
+  for (const f of list.slice(0, room)) {
+    const id = restored ? f.id : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    try { C.push(await J.openFootage(restored ? f.file : f, id)); added++; } catch (e) { bad++; continue; }
+    if (!restored && !(await J.saveFootageFile(id, f))) lost = true;
+  }
+  footageBusy = false;
+  if (!restored) {
+    await J.saveFootageList(C.map(c => c.id));
+    if (added) S.project.footage = J.cleanFootage(Object.assign({}, S.project.footage, { on: true }));
+    if (added && RV.prof && RV.take.motion && !S.project.footage.board) S.project.footage = J.refFootage(RV.prof, S.project.footage) || S.project.footage;
+    toast(bad ? `Không mở được ${bad} tệp. Hãy thử MP4 (H.264) cho video, JPG hoặc PNG cho ảnh` : list.length > room ? 'Tối đa 12 tệp' : lost ? 'Đã thêm hình (không lưu được trong trình duyệt này, lần sau hãy chọn lại)' : 'Đã thêm hình');
+    if (added) autosave();
+  }
+  applyFootage();
+}
+function removeFootage(i) {
+  if (S.exporting || footageBusy) return;
+  const [c] = J.footage.clips.splice(i, 1); if (!c) return;
+  J.closeFootage(c); J.forgetFootageFile(c.id); J.saveFootageList(J.footage.clips.map(x => x.id)); applyFootage();
+}
+function clearFootage() { while (J.footage.clips.length) { const c = J.footage.clips.pop(); J.closeFootage(c); J.forgetFootageFile(c.id); } J.saveFootageList([]); syncFootageUI(); }
+async function restoreFootage() {
+  if (!S.project.footage || J.footage.clips.length || footageBusy) return;
+  const got = []; for (const id of await J.loadFootageList()) { const file = await J.loadFootageFile(id); if (file) got.push({ id, file }); }
+  if (got.length) await addFootage(got, true);
+}
+function bindFootage() {
+  buildFootageUI(); syncFootageUI();
+  J.footage.onFrame = () => { if (!S.playing && !S.exporting) S.need = true; };
+  document.querySelectorAll('.ft-file').forEach(el => el.addEventListener('change', () => { const f = [...(el.files || [])]; el.value = ''; if (f.length) addFootage(f); }));
+  document.querySelectorAll('[data-ft]').forEach(el => el.addEventListener('change', () => setFootage(el.dataset.ft, el.type === 'checkbox' ? el.checked : el.value)));
+}
+
 /* ---------------- Làm theo video tham khảo: read a video's editing style and set the project up like it (src/08c, 08e) ---------------- */
 const RV = { name: '', prof: null, job: null, take: Object.assign({}, J.REF_TAKE) }, RV_KEY = 'jizura.reference';
 function buildReferenceUI() {
@@ -60237,7 +60709,7 @@ function buildReferenceUI() {
       + `<div class="rv-run" hidden><div class="progress"><i class="rv-bar"></i></div><div class="row rv-state"><span class="rv-pct muted mono"></span><button type="button" class="ghost small rv-stop">Dừng đọc</button></div></div>`
       + `<div class="rv-done" hidden><div class="now rv-found"></div><div class="rv-take">${chk('colour', 'Theo màu sắc')}${chk('letters', 'Theo bố cục chữ và phông')}${chk('motion', 'Theo chuyển động và hiệu ứng')}${chk('tempo', 'Theo tốc độ chuyển cảnh')}</div>`
       + `<button type="button" class="primary rv-go">Tạo lại theo video này</button></div>`
-      + `<p class="note">Đọc màu sắc, bố cục chữ, chuyển động và tốc độ chuyển cảnh từ tệp video của bạn rồi dựng kiểu tương tự bằng các thành phần của JIZURA. Kết quả sẽ không giống hệt. Video không rời khỏi trình duyệt này.</p>`;
+      + `<p class="note">Đọc màu sắc, bố cục chữ, chuyển động, tốc độ chuyển cảnh và cách di chuyển hình từ tệp video của bạn rồi dựng kiểu tương tự bằng các thành phần của JIZURA. Kết quả sẽ không giống hệt. Video không rời khỏi trình duyệt này.</p>`;
   });
 }
 function referenceFound(p) {
@@ -60249,7 +60721,14 @@ function referenceFound(p) {
     + row('Chuyển cảnh', `khoảng mỗi ${p.shot.toFixed(1)} giây`)
     + row('Kiểu chữ', face ? (/^mincho/.test(face) ? 'Có chân' : 'Không chân') : 'Không đọc được')
     + row('Cỡ chữ', size == null ? 'Không đọc được' : size < 0.1 ? 'Nhỏ' : size < 0.22 ? 'Vừa' : 'Lớn')
-    + row('Chuyển động', level(F.motion)) + row('Lệch màu', level(F.chroma)) + row('Độ hạt', level(F.texture)) + (p.photo > 0.4 ? row('Cảnh quay thật', 'Chỉ theo màu và tốc độ') : '');
+    + row('Chuyển động', level(F.motion)) + row('Lệch màu', level(F.chroma)) + row('Độ hạt', level(F.texture)) + (J.refFootage(p) ? row('Hình ảnh', footageFound(p.board)) : '');
+}
+/* 'おもな' scenes, ways in and camera moves of the footage, most frequent first */
+function footageFound(b) {
+  const top = (list, n) => { const m = new Map(); list.forEach(k => m.set(k, (m.get(k) || 0) + 1)); return [...m].sort((x, y) => y[1] - x[1]).slice(0, n).map(x => x[0]); };
+  const name = (k, v) => FT_OPT[k].find(o => o[0] === v)[1], full = b.filter(e => e.m === 'full');
+  const move = e => (Math.abs(e.z) > 0.015 ? (e.z > 0 ? 'in' : 'out') : Math.hypot(e.x, e.y) > 0.015 ? 'pan' : 'still');
+  return [...top(b.map(e => e.m).filter(m => m !== 'full'), 2).map(v => name('mode', v)), ...top(full.map(e => e.t).filter(t => t !== 'cut'), 4).map(v => name('trans', v)), ...top(full.map(move).filter(m => m !== 'still'), 2).map(v => name('move', v))].map(v => `<span>${v}</span>`).join('·') || 'Cắt thẳng';
 }
 function syncReference() {
   const all = (q, f) => document.querySelectorAll('.rv-host ' + q).forEach(f), busy = !!RV.job;
@@ -60316,6 +60795,7 @@ function draw() {
   const t0 = performance.now();
   const useRef = REF.ready && REF.show && REF.el;
   if (useRef && REF.kind === 'video') syncRefVideo(false);
+  if (S.plan.footage) J.syncFootage(S.plan, S.t, S.playing, playRate());
   if (useRef && REF.mode === 'back') {
     const B = REF.buf || (REF.buf = document.createElement('canvas'));
     if (B.width !== c.width || B.height !== c.height) { B.width = c.width; B.height = c.height; }
@@ -60367,6 +60847,7 @@ function play() {
 }
 function pause() {
   S.playing = false; AP.stop(); AP.setFade(1); syncRefVideo(false);
+  if (S.plan) J.syncFootage(S.plan, S.t, false);
   $('btnPlay').textContent = '▶'; $('btnPlay').setAttribute('aria-label', 'Phát'); S.need = true;
 }
 function seek(t) {
@@ -61081,7 +61562,7 @@ async function resetAll() {
   audioSeq++;                                  // a song still being analysed must not come back after the reset
   S.project = mergeProject(null); S.project.lyrics = '';
   S.audio = null; if ($('audioFile')) $('audioFile').value = '';
-  clearRefMedia(true); clearPuppet('front');
+  clearRefMedia(true); clearPuppet('front'); clearFootage();
   if (J.forgetSong) await J.forgetSong();
   $('audioName').textContent = audioNameDefault;
   ED.undo = []; ED.redo = []; H.list = []; H.i = -1; lyricBase = null; S.selLines.clear(); S.lastSelLine = -1;
@@ -61975,7 +62456,7 @@ function updateTap() {
 
 /* ---------------- sync all inputs from project ---------------- */
 function syncUI() {
-  syncPuppet();
+  syncPuppet(); syncFootageUI();
   $('songTitle').value = S.project.title || ''; $('songArtist').value = S.project.artist || '';
   $('lyrics').value = S.project.lyrics;
   $('bpm').value = S.project.timing.bpm > 0 ? S.project.timing.bpm : '';
@@ -62310,7 +62791,7 @@ function bind() {
   });
   window.addEventListener('resize', () => { sizeViewport(); drawTimeline(); });
   if (window.ResizeObserver) new ResizeObserver(() => { sizeViewport(); drawTimeline(); }).observe($('viewport'));
-  bindReference(); bindPuppet();
+  bindReference(); bindFootage(); bindPuppet();
   bindFollow();
   bindDrop();
 }
@@ -62339,7 +62820,7 @@ async function openProjectFile(f) {
     S.project = np;
     // another project: undo and 前の案 / 次の案 belonged to the old one
     ED.undo = []; ED.redo = []; H.list = []; H.i = -1; lyricBase = null; S.selLines.clear(); S.lastSelLine = -1;
-    syncUI(); replan(); restoreFonts(); restorePuppet(); commit(); updateEditBtns(); flushSave();
+    syncUI(); replan(); restoreFonts(); restorePuppet(); restoreFootage(); commit(); updateEditBtns(); flushSave();
   }
   catch (err) { showMsg('Dự án không mở được'); setTimeout(() => showMsg(null), 2500); }
 }
@@ -62460,7 +62941,7 @@ async function restoreFonts() {
 function boot() {
   S.project = loadLocal();
   bind(); initVolume(); syncUI(); syncLoopBtn(); replan();
-  restoreFonts(); restorePuppet();
+  restoreFonts(); restorePuppet(); restoreFootage();
   // first visit on a phone: スマホ mode
   let mode = window.matchMedia && window.matchMedia('(max-width: 760px)').matches ? 'mobile' : 'easy';
   try { mode = localStorage.getItem('jizura.mode') || mode; } catch (e) {}

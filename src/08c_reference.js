@@ -195,6 +195,91 @@ J.refEnter = (frames, settled) => {
   return v.map(x => +x.toFixed(3));
 };
 
+/* ---- how the footage of a video is handled: J.cleanBoard entries, one per shot ---- */
+const boxOf = f => f.w * f.h, chan = (f, c) => { let s = 0; for (let i = c; i < f.px.length; i += 4) s += f.px[i]; return s / boxOf(f) / 255; };
+/* panels side by side (or stacked): two straight seams that run through the whole frame */
+function seams(f, tall) {
+  const L = tall ? f.h : f.w, C = tall ? f.w : f.h, at = [];
+  const v = (l, c) => (tall ? l * f.w + c : c * f.w + l) * 4, d = (a, b) => Math.abs(f.px[a] - f.px[b]) + Math.abs(f.px[a + 1] - f.px[b + 1]) + Math.abs(f.px[a + 2] - f.px[b + 2]);
+  for (let l = Math.round(L * 0.12); l < L * 0.88; l++) { let n = 0; for (let c = 0; c < C; c++) if (d(v(l - 1, c), v(l + 1, c)) > 66) n++; if (n > C * 0.86) { if (at.length && l - at[at.length - 1] < 5) at[at.length - 1] = l; else at.push(l); } }
+  return at.length === 2 && at[1] - at[0] > L * 0.18;
+}
+/* letters standing alone on a plain ground: the edge of the frame is empty */
+function island(f) {
+  let n = 0, all = 0; for (let y = 0; y < f.h; y++) for (let x = 0; x < f.w; x++) if (x < 2 || y < 2 || x >= f.w - 2 || y >= f.h - 2) { all++; if (f.ink[y * f.w + x] > 60) n++; }
+  return f.share > 0.55 && n < all * 0.03;
+}
+/* the way from A (before) to B (after) through the frames between them */
+function wayIn(A, mids, B) {
+  const red = f => chan(f, 0) - (chan(f, 1) + chan(f, 2)) / 2, base = Math.max(A.lum, B.lum), gap = pixelDiff(A, B);
+  if (mids.some(f => f.lum > 0.72 && f.lum > base + 0.2)) return { t: 'flash' };
+  if (mids.some(f => red(f) > Math.max(red(A), red(B)) + 0.13)) return { t: 'leak' };
+  if (gap < 0.06) return { t: 'cut' };
+  let soft = 0, tiles = 0, slide = 0, dir = 1;
+  for (const f of mids) {
+    // a blend of both pictures all over the frame, or each block taken from one of them (or white)?
+    let ab = 0, bb = 0; for (let i = 0; i < f.px.length; i += 4) for (let c = 0; c < 3; c++) { const d = B.px[i + c] - A.px[i + c]; ab += (f.px[i + c] - A.px[i + c]) * d; bb += d * d; }
+    const k = ab / Math.max(1, bb); let res = 0; for (let i = 0; i < f.px.length; i += 4) for (let c = 0; c < 3; c++) res += Math.abs(f.px[i + c] - A.px[i + c] - k * (B.px[i + c] - A.px[i + c]));
+    if (k > 0.15 && k < 0.85 && res / boxOf(f) / 765 < gap * 0.35) { soft++; continue; }
+    let a = 0, b = 0, w = 0, n = 0; const S = 8;
+    for (let y = 0; y + S <= f.h; y += S) for (let x = 0; x + S <= f.w; x += S) {
+      let da = 0, db = 0, lum = 0; for (let q = 0; q < S; q += 2) for (let p = 0; p < S; p += 2) { const i = ((y + q) * f.w + x + p) * 4; for (let c = 0; c < 3; c++) { da += Math.abs(f.px[i + c] - A.px[i + c]); db += Math.abs(f.px[i + c] - B.px[i + c]); lum += f.px[i + c]; } }
+      da /= 48; db /= 48; lum /= 48; n++; if (Math.min(da, db) < 22) { if (da < db) a++; else b++; } else if (lum > 225) w++;
+    }
+    if (a > n * 0.12 && b + w > n * 0.12 && a + b + w > n * 0.8) { tiles++; continue; }
+    // the old picture leaves sideways while the new one follows it: clearly closer than either picture standing still
+    const rest = Math.min(pixelDiff(f, A), pixelDiff(f, B));
+    for (const s of [-1, 1]) for (let q = 2; q <= 8; q++) {
+      const off = Math.round(f.w * q / 10); let e = 0, m = 0;
+      for (let y = 0; y < f.h; y += 3) for (let x = 0; x < f.w; x += 3) { const xa = x + s * off, src = xa >= 0 && xa < f.w ? A : B, xs = src === A ? xa : xa - s * f.w, i = (y * f.w + x) * 4, j = (y * f.w + xs) * 4; e += Math.abs(f.px[i] - src.px[j]) + Math.abs(f.px[i + 1] - src.px[j + 1]) + Math.abs(f.px[i + 2] - src.px[j + 2]); m++; }
+      if (e / m / 765 < Math.min(gap * 0.4, rest * 0.55)) { slide++; dir = s; q = 9; }
+    }
+  }
+  return soft >= 2 || (soft && soft === mids.length) ? { t: 'dissolve' } : tiles ? { t: 'tiles' } : slide ? { t: 'slide', d: dir } : { t: 'cut' };
+}
+/* camera move from A to B: zoom and drift (shares of the frame) that explain B best; moving people alone do not count */
+function camera(A, B) {
+  const g = f => f.grey || (f.grey = Float32Array.from({ length: boxOf(f) }, (_, k) => f.px[k * 4] * 0.3 + f.px[k * 4 + 1] * 0.6 + f.px[k * 4 + 2] * 0.1)), a = g(A), b = g(B), w = A.w, h = A.h;
+  const err = (z, dx, dy) => {
+    let e = 0, n = 0;
+    for (let y = 8; y < h - 8; y += 2) for (let x = 8; x < w - 8; x += 2) {
+      const sx = (x - w / 2 - dx) / z + w / 2, sy = (y - h / 2 - dy) / z + h / 2, x0 = Math.floor(sx), y0 = Math.floor(sy); if (x0 < 0 || y0 < 0 || x0 >= w - 1 || y0 >= h - 1) continue;
+      const u = sx - x0, v = sy - y0, k = y0 * w + x0, s = (a[k] * (1 - u) + a[k + 1] * u) * (1 - v) + (a[k + w] * (1 - u) + a[k + w + 1] * u) * v;
+      e += Math.min(40, Math.abs(s - b[y * w + x])); n++;
+    }
+    return e / Math.max(1, n);
+  };
+  const e0 = err(1, 0, 0); let best = [1, 0, 0], be = e0;
+  for (const z of [0.92, 0.96, 1, 1.04, 1.08]) for (let R = z === 1 ? 22 : 6, dy = -R; dy <= R; dy += 2) for (let dx = -R; dx <= R; dx += 2) { const e = err(z, dx, dy); if (e < be) { be = e; best = [z, dx, dy]; } }
+  for (const [sz, sd] of [[0.02, 1], [0.01, 0.5]]) { const [z, x, y] = best; for (const p of [-1, 0, 1]) for (const q of [-1, 0, 1]) for (const r of [-1, 0, 1]) { const c = [z + p * sz, x + q * sd, y + r * sd], e = err(...c); if (e < be) { be = e; best = c; } } }
+  return e0 > 1.2 && be < e0 * 0.72 ? { z: best[0] - 1, x: best[1] / w, y: best[2] / h } : { z: 0, x: 0, y: 0 };
+}
+J.refBoard = windows => {
+  const out = [];
+  for (const fr of windows) {
+    const ss = J.refShots(fr);
+    ss.forEach((s, k) => {
+      const n = s.b - s.a, mid = fr[Math.min(s.b - 1, s.a + Math.max(1, Math.round(n * 0.6)))];
+      if (mid.amount < 0.004) return;                        // an empty moment
+      const m = island(mid) ? 'fill' : seams(mid, mid.h > mid.w) ? 'split' : 'full', e = { m, t: 'cut', d: 1, z: 0, x: 0, y: 0 };
+      if (k > 0 && m === 'full') {
+        const p = ss[k - 1], ia = Math.max(p.a, s.a - 4), ib = Math.min(s.b - 1, s.a + 4);
+        Object.assign(e, wayIn(fr[ia], fr.slice(ia + 1, ib), fr[ib]));
+      }
+      if (m === 'full' && n >= 6) {                          // away from both cuts, over up to a second
+        const a = s.a + Math.min(4, n >> 2), b = Math.min(s.b - 2, a + RATE), sec = (b - a) / RATE;
+        if (sec >= 0.3) {
+          // a steady move is about half done at half time; a jump is a leftover of the cut, not a camera move
+          const c = camera(fr[a], fr[b]), half = c.z || c.x || c.y ? camera(fr[a], fr[(a + b) >> 1]) : c;
+          for (const q of ['z', 'x', 'y']) if (half[q] / c[q] > 0.2 && half[q] / c[q] < 0.8) e[q] = +(c[q] / sec).toFixed(3);
+        }
+      }
+      out.push(e);
+    });
+  }
+  return out.slice(0, 40);
+};
+
 /* small frames (in order, RATE per second) + a few reading-size frames -> profile */
 J.refProfile = ({ windows, stills, hold, duration, width, height, crop }) => {
   const shots = []; let flashes = 0, secs = 0, turns = 0, pairs = 0; const moves = [];
@@ -222,7 +307,7 @@ J.refProfile = ({ windows, stills, hold, duration, width, height, crop }) => {
     places: flat.map(s => s.place), enters: shots.map(s => s.enter).filter(Boolean),
     move: mean(moves), flash: flashes / Math.max(1, secs) * 60, hold,
     fringe: mean(flat.map(s => s.fringe)), grain: median(stills.map(s => s.grain)), small: flat.length ? median(flat.map(s => s.small || 0)) : 0,
-    weight: upper(faces.map(f => f.weight)), contrast: median(faces.map(f => f.contrast)),
+    weight: upper(faces.map(f => f.weight)), contrast: median(faces.map(f => f.contrast)), board: J.refBoard(windows),
   });
 };
 const hexOf = c => J.toHex(c[0], c[1], c[2]);
@@ -254,7 +339,7 @@ J.cleanReference = p => {
   if (!scenes.length) return null;
   return { v: 1, duration: num(p.duration, 0, 1e6), aspect: num(p.aspect, 0.2, 5, 16 / 9), crop: p.crop === true, cuts: num(p.cuts, 0, 1e4), secs: num(p.secs, 0, 1e4), shot: num(p.shot, 0.1, 60, 2), quick: num(p.quick, 0, 1), photo: num(p.photo, 0, 1),
     scenes, turn: num(p.turn, 0, 1), places: vecs(p.places, 8), enters: vecs(p.enters, 10), move: num(p.move, 0, 1), flash: num(p.flash, 0, 600), hold: [0, 8, 12].includes(p.hold) ? p.hold : null,
-    fringe: num(p.fringe, 0, 1), grain: num(p.grain, 0, 50), small: num(p.small, 0, 500), weight: num(p.weight, 0, 1), contrast: num(p.contrast, 0, 20) };
+    fringe: num(p.fringe, 0, 1), grain: num(p.grain, 0, 50), small: num(p.small, 0, 500), weight: num(p.weight, 0, 1), contrast: num(p.contrast, 0, 20), board: J.cleanBoard(p.board) };
 };
 
 /* pictures per second the movement was drawn at, from samples 1/24 s apart: every one, every other, every third */

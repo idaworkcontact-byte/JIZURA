@@ -250,6 +250,13 @@ J.loadPuppetFile = async side => {
 J.forgetPuppetFile = async side => {
   try { const db = await IDB.open(); await new Promise(res => { const tx = db.transaction('files', 'readwrite'); tx.objectStore('files').delete('puppet:' + side); tx.oncomplete = res; tx.onerror = res; }); } catch (e) {}
 };
+/* 自分の動画・写真: each file on its own (as a Blob: a video is not copied through memory), plus their order */
+const idb = async (mode, f) => { const db = await IDB.open(); return new Promise((res, rej) => { const tx = db.transaction('files', mode), q = f(tx.objectStore('files')); tx.oncomplete = () => res(q && q.result); tx.onerror = tx.onabort = () => rej(tx.error); }); };
+J.saveFootageFile = async (id, file) => { try { await idb('readwrite', s => s.put({ name: file.name, type: file.type, blob: file }, 'footage:' + id)); return true; } catch (e) { return false; } };
+J.loadFootageFile = async id => { try { const r = await idb('readonly', s => s.get('footage:' + id)); return r && r.blob ? new File([r.blob], r.name || 'clip', { type: r.type || '' }) : null; } catch (e) { return null; } };
+J.forgetFootageFile = async id => { try { await idb('readwrite', s => s.delete('footage:' + id)); } catch (e) {} };
+J.saveFootageList = async ids => { try { await idb('readwrite', s => s.put(ids, 'footage-list')); } catch (e) {} };
+J.loadFootageList = async () => { try { const r = await idb('readonly', s => s.get('footage-list')); return Array.isArray(r) ? r.filter(x => typeof x === 'string').slice(0, J.FOOTAGE_MAX) : []; } catch (e) { return []; } };
 J.saveFontData = async (key, data) => {
   try { const db = await IDB.open(); await new Promise((res, rej) => { const tx = db.transaction('files', 'readwrite'); tx.objectStore('files').put({ data }, 'font:' + key); tx.oncomplete = res; tx.onerror = () => rej(tx.error); }); return true; } catch (e) { return false; }
 };

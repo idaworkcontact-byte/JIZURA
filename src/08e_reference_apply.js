@@ -97,6 +97,12 @@ function fitTempo(project, audio, target) {
   return { density: best.density, overrides };
 }
 
+/* 自分の動画・写真: scenes, ways in and camera moves in the order of the video. A video of letters only has nothing to say here */
+J.refFootage = (p, was) => {
+  const b = p.board || []; if (!b.some(e => e.m !== 'fill')) return null;
+  return J.cleanFootage(Object.assign({}, was, { mode: 'auto', move: 'auto', trans: 'auto', board: b }));
+};
+
 /* → the settings to put on the project (same shape as J.omakase). rnd only decides the seed and the few extra parts,
    so pressing the button again gives another cut of the same look */
 J.followReference = (project, prof, { take = J.REF_TAKE, rnd = Math.random, audio = null } = {}) => {
@@ -106,6 +112,7 @@ J.followReference = (project, prof, { take = J.REF_TAKE, rnd = Math.random, audi
   if (take.colour) { out.style = J.refStyle(p, project); out.colors = J.refColours(p); }
   const face = take.letters ? J.refFace(p) : null;
   if (take.letters) out.fonts = face ? { display: face, serif: face } : {};
+  if (take.motion) { const f = J.refFootage(p, project.footage); if (f) out.footage = f; }
   // which parts may be used
   const on = {}, ok = g => k => J.randomOk(project, g, k), shape = p.aspect < 1 ? 'p' : 'l';
   const only = (g, keys, min, always = []) => {
