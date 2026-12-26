@@ -240,12 +240,12 @@ J.loadSong = async () => {
     return new File([rec.data], rec.name || 'song', { type: rec.type || '' });
   } catch (e) { return null; }
 };
-/* pictures of the 紙人形, kept the same way (side: 'front' | 'back') */
-J.savePuppetFile = async (side, file) => {
-  try { const db = await IDB.open(), data = await file.arrayBuffer(); await new Promise((res, rej) => { const tx = db.transaction('files', 'readwrite'); tx.objectStore('files').put({ name: file.name, type: file.type, data }, 'puppet:' + side); tx.oncomplete = res; tx.onerror = () => rej(tx.error); }); return true; } catch (e) { return false; }
+/* pictures of the 紙人形, kept the same way (side: 'front' | 'back'); more = { cut: the people cut out of a photo } or { clip: a cut-out video } */
+J.savePuppetFile = async (side, file, more = {}) => {
+  try { const data = more.clip ? null : await file.arrayBuffer(), db = await IDB.open(); await new Promise((res, rej) => { const tx = db.transaction('files', 'readwrite'); tx.objectStore('files').put(Object.assign({ name: file.name, type: file.type, data }, more), 'puppet:' + side); tx.oncomplete = res; tx.onerror = () => rej(tx.error); }); return true; } catch (e) { return false; }
 };
 J.loadPuppetFile = async side => {
-  try { const db = await IDB.open(); const rec = await new Promise((res, rej) => { const tx = db.transaction('files', 'readonly'); const q = tx.objectStore('files').get('puppet:' + side); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); return rec && rec.data ? new File([rec.data], rec.name || 'picture', { type: rec.type || '' }) : null; } catch (e) { return null; }
+  try { const db = await IDB.open(); const rec = await new Promise((res, rej) => { const tx = db.transaction('files', 'readonly'); const q = tx.objectStore('files').get('puppet:' + side); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); return rec && (rec.data || rec.clip) ? { file: new File(rec.data ? [rec.data] : [], rec.name || 'picture', { type: rec.type || '' }), cut: rec.cut || null, clip: rec.clip || null } : null; } catch (e) { return null; }
 };
 J.forgetPuppetFile = async side => {
   try { const db = await IDB.open(); await new Promise(res => { const tx = db.transaction('files', 'readwrite'); tx.objectStore('files').delete('puppet:' + side); tx.oncomplete = res; tx.onerror = res; }); } catch (e) {}
