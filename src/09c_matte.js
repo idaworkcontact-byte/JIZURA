@@ -1,7 +1,7 @@
 /* ============================================================
    JIZURA — 人の切り抜き: finds the people in a photo or a video and clears everything else.
    Runs entirely in the browser with MediaPipe's selfie multiclass model. The files are in vendor/mediapipe/ next to the page
-   (about 32 MB) and are fetched from there the first time they are needed — nothing is sent anywhere.
+   (about 38 MB) and are fetched from there the first time they are needed — nothing is sent anywhere.
    MediaPipe is pinned to 0.10.21: the 1.x releases report usage to Google.
    ============================================================ */
 (() => {
@@ -18,6 +18,11 @@ J.loadPose = () => pose || (pose = loadKit().then(({ at, M, files }) => M.PoseLa
   baseOptions: { modelAssetPath: at + 'pose_landmarker_lite.task', delegate: 'CPU' },
   runningMode: 'IMAGE', numPoses: 6, minPoseDetectionConfidence: 0.4, minPosePresenceConfidence: 0.4,
 })).catch(e => { pose = null; noModel(e); }));
+/* whatever lies under a point, for src/09e_thing.js */
+let hand = null;
+J.loadTouch = () => hand || (hand = loadKit().then(({ at, M, files }) => M.InteractiveSegmenter.createFromOptions(files, {
+  baseOptions: { modelAssetPath: at + 'magic_touch.tflite', delegate: 'CPU' }, outputConfidenceMasks: true, outputCategoryMask: false,
+})).catch(e => { hand = null; noModel(e); }));
 J.loadMatte = () => seg || (seg = (async () => {
   const { at, M, files } = await loadKit();
   return M.ImageSegmenter.createFromOptions(files, {
@@ -137,6 +142,21 @@ const lookTwice = (S, src, x0, y0, rw, rh) => {
   }
   return { m, w, h };
 };
+/* cuts the shape m (w x h, the part x0, y0, rw x rh of src) out of the picture */
+const lift = (src, m, w, h, x0, y0, rw, rh, body, sharp) => {
+  // snap to the picture's own edges
+  const small = mk(w, h), sx = small.getContext('2d', { willReadFrequently: true }); sx.drawImage(src, x0, y0, rw, rh, 0, 0, w, h);
+  const id = sx.getImageData(0, 0, w, h), d = id.data, g = new Float32Array(w * h);
+  for (let i = 0; i < g.length; i++) g[i] = (d[i * 4] * 0.299 + d[i * 4 + 1] * 0.587 + d[i * 4 + 2] * 0.114) / 255;
+  const al = sharp ? null : snapEdges(m, g, w, h, Math.max(2, Math.round(Math.max(w, h) / 170)), 1e-4);          // the careful one is already sharp
+  for (let i = 0; i < g.length; i++) d[i * 4 + 3] = m[i] < 0.02 ? 0 : 255 * (sharp ? m[i] : J.clamp((al[i] - 0.38) / 0.3));
+  sx.putImageData(id, 0, 0);
+  const out = mk(rw, rh), ox = out.getContext('2d');
+  ox.drawImage(src, -x0, -y0); ox.globalCompositeOperation = 'destination-in'; ox.imageSmoothingQuality = 'high'; ox.drawImage(small, 0, 0, rw, rh);
+  let cx = 0, cn = 0; for (let i = 0; i < m.length; i++) if (m[i] > 0.5) { cx += i % w; cn++; }
+  return { canvas: out, x: x0, y: y0, cx: x0 + (cn ? cx / cn + 0.5 : w / 2) / w * rw,
+    body: { x: x0 + body.x0 / w * rw, y: y0 + body.y0 / h * rh, w: (body.x1 + 1 - body.x0) / w * rw, h: (body.y1 + 1 - body.y0) / h * rh } };
+};
 /* src: a canvas. → { canvas, x, y } the people alone, cropped, and where that crop sits in src; null when nobody is found.
    last: where they were in the video's previous drawing — saves the first look, unless they moved out of that area.
    R: the model from J.loadFineMatte, for the careful version. T: { me, others } from src/09d_target.js, to keep one person only */
@@ -159,18 +179,7 @@ J.cutPeople = async (src, last = null, R = null, T = null) => {
   const body = J.keepBodies(m, w, h, 0.35);
   if (last && !T && (!body || (body.x0 < 2 && x0 > 0) || (body.y0 < 2 && y0 > 0) || (body.x1 > w - 3 && x1 < W) || (body.y1 > h - 3 && y1 < H))) return J.cutPeople(src, null, R);   // left the area: look again
   if (!body) return null;
-  // 3. snap to the picture's own edges
-  const small = mk(w, h), sx = small.getContext('2d', { willReadFrequently: true }); sx.drawImage(src, x0, y0, rw, rh, 0, 0, w, h);
-  const id = sx.getImageData(0, 0, w, h), d = id.data, g = new Float32Array(w * h);
-  for (let i = 0; i < g.length; i++) g[i] = (d[i * 4] * 0.299 + d[i * 4 + 1] * 0.587 + d[i * 4 + 2] * 0.114) / 255;
-  const al = sharp ? null : snapEdges(m, g, w, h, Math.max(2, Math.round(Math.max(w, h) / 170)), 1e-4);          // the careful one is already sharp
-  for (let i = 0; i < g.length; i++) d[i * 4 + 3] = m[i] < 0.02 ? 0 : 255 * (sharp ? m[i] : J.clamp((al[i] - 0.38) / 0.3));
-  sx.putImageData(id, 0, 0);
-  const out = mk(rw, rh), ox = out.getContext('2d');
-  ox.drawImage(src, -x0, -y0); ox.globalCompositeOperation = 'destination-in'; ox.imageSmoothingQuality = 'high'; ox.drawImage(small, 0, 0, rw, rh);
-  let cx = 0, cn = 0; for (let i = 0; i < m.length; i++) if (m[i] > 0.5) { cx += i % w; cn++; }
-  return { canvas: out, x: x0, y: y0, cx: x0 + (cn ? cx / cn + 0.5 : w / 2) / w * rw,
-    body: { x: x0 + body.x0 / w * rw, y: y0 + body.y0 / h * rh, w: (body.x1 + 1 - body.x0) / w * rw, h: (body.y1 + 1 - body.y0) / h * rh } };
+  return lift(src, m, w, h, x0, y0, rw, rh, body, sharp);
 };
 
 /* ---------------- video → a paper card for every drawing ---------------- */
@@ -181,7 +190,7 @@ const until = (el, ok, bad = 'error', ms = 20000) => new Promise((res, rej) => {
   el.addEventListener(ok, yes); el.addEventListener(bad, no);
 });
 /* the drawings of a video: show(i) puts number i on the canvas cv */
-const openVideo = async file => {
+const openVideo = J.openVideo = async file => {
   const url = URL.createObjectURL(file), v = document.createElement('video'), close = () => { v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url); };
   v.muted = true; v.playsInline = true; v.preload = 'auto';
   try {
@@ -221,7 +230,7 @@ J.cutVideo = async (file, { onProgress = () => {}, stop = () => false, small = f
   const V = await openVideo(file);
   try {
     const { n, cv, len } = V;
-    halt(); onProgress(0); await J.loadMatte(); halt();
+    halt(); onProgress(0); await (target && target.point ? J.loadTouch() : J.loadMatte()); halt();
     const raw = new Array(n).fill(null); let done = 0;
     const most = (small ? 18e6 : 45e6) / n;                // pixels one drawing may keep: they all stay in memory
     const cut = (i, r) => {
@@ -231,7 +240,23 @@ J.cutVideo = async (file, { onProgress = () => {}, stop = () => false, small = f
       }
       onProgress(++done / n); return new Promise(r2 => setTimeout(r2, 0));
     };
-    if (target) {
+    if (target && target.point) {                          // a thing: from the drawing where it was tapped to the end, then back to the start
+      for (const [from, by] of [[target.i, 1], [target.i - 1, -1]]) {
+        await V.show(target.i); const thing = await J.makeThing(cv, target.point); if (!thing) return null;
+        for (let i = from; i >= 0 && i < n; i += by) {
+          await V.show(i); halt(); const t = await thing.next(cv); let r = null;
+          if (t) {
+            const body = J.keepBodies(t.m, t.n, t.n, 0.35), x0 = Math.max(0, Math.floor(t.q.x)), y0 = Math.max(0, Math.floor(t.q.y)), x1 = Math.min(cv.width, Math.ceil(t.q.x + t.q.w)), y1 = Math.min(cv.height, Math.ceil(t.q.y + t.q.w));
+            if (body && x1 > x0 && y1 > y0) {              // only the part of the square that lies in the picture
+              const k = t.n / t.q.w, w = Math.max(2, Math.round((x1 - x0) * k)), h = Math.max(2, Math.round((y1 - y0) * k)), ox = Math.max(0, Math.round((x0 - t.q.x) * k)), oy = Math.max(0, Math.round((y0 - t.q.y) * k)), m = new Float32Array(w * h);
+              for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) m[y * w + x] = t.m[Math.min(t.n - 1, y + oy) * t.n + Math.min(t.n - 1, x + ox)];
+              r = lift(cv, m, w, h, x0, y0, x1 - x0, y1 - y0, { x0: 0, y0: 0, x1: w - 1, y1: h - 1 }, false);
+            }
+          }
+          await cut(i, r);
+        }
+      }
+    } else if (target) {
       const shots = [];                                    // the room without people, when the camera stands still
       for (let j = 0; j < 24; j++) { await V.show(Math.min(n - 1, Math.floor((j + 0.5) / 24 * n))); halt(); const c = mk(cv.width / 2, cv.height / 2); c.getContext('2d').drawImage(cv, 0, 0, c.width, c.height); shots.push({ c, bodies: await J.findBodies(c) }); await new Promise(r => setTimeout(r, 0)); }
       const room = J.makeRoom(shots.filter(s => s.bodies.length));

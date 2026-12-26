@@ -403,10 +403,17 @@ button.small.primary { padding: 4px 12px; }
 .pup-host .field input[type=range] { width: 100%; accent-color: var(--amber); }
 .pup-host .note { margin-bottom: 0; }
 dialog.pup-pick { width: fit-content; min-width: min(360px, calc(100vw - 32px)); max-width: calc(100vw - 32px); }
-.pup-who { position: relative; width: min(560px, calc(100vw - 84px), calc((100vh - 290px) * var(--shape))); min-width: 150px; aspect-ratio: var(--shape); margin: 0 auto 16px; overflow: hidden; border-radius: var(--r); }
+.pup-who { position: relative; width: min(560px, calc(100vw - 84px), calc((100vh - 360px) * var(--shape))); min-width: 150px; aspect-ratio: var(--shape); margin: 0 auto 16px; overflow: hidden; border-radius: var(--r); }
 .pup-who canvas { display: block; width: 100%; height: 100%; }
+.pup-who canvas + canvas { position: absolute; inset: 0; pointer-events: none; }
+.pup-who { cursor: crosshair; }
+.pup-when { display: flex; align-items: center; gap: 10px; font-size: 12px; }
+.pup-when input { flex: 1; min-width: 0; accent-color: var(--amber); }
+dialog.pup-pick .pup-say { min-height: 1.75em; margin: 6px 0 8px; font-size: 12px; }
+.pup-pick .terms-foot .row { gap: 8px; margin: 0; flex-wrap: wrap; justify-content: flex-end; }
 .pup-who button { position: absolute; padding: 0; border: 2px solid var(--amber); border-radius: var(--r); background: transparent; cursor: pointer; }
-.pup-who button:hover, .pup-who button:focus-visible { background: rgba(255,255,255,0.22); border-width: 4px; }
+.pup-who button:hover, .pup-who button:focus-visible { background: rgba(255,255,255,0.1); }
+.pup-who button.on { border-width: 4px; }
 .pup-who b { position: absolute; left: 0; top: 0; min-width: 26px; padding: 3px 6px; background: var(--amber); color: #111; font-size: 15px; line-height: 1.2; text-align: center; }
 
 /* ================= スマホ mode (#app.is-mobile) =================

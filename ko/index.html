@@ -426,10 +426,17 @@ button.small.primary { padding: 4px 12px; }
 .pup-host .field input[type=range] { width: 100%; accent-color: var(--amber); }
 .pup-host .note { margin-bottom: 0; }
 dialog.pup-pick { width: fit-content; min-width: min(360px, calc(100vw - 32px)); max-width: calc(100vw - 32px); }
-.pup-who { position: relative; width: min(560px, calc(100vw - 84px), calc((100vh - 290px) * var(--shape))); min-width: 150px; aspect-ratio: var(--shape); margin: 0 auto 16px; overflow: hidden; border-radius: var(--r); }
+.pup-who { position: relative; width: min(560px, calc(100vw - 84px), calc((100vh - 360px) * var(--shape))); min-width: 150px; aspect-ratio: var(--shape); margin: 0 auto 16px; overflow: hidden; border-radius: var(--r); }
 .pup-who canvas { display: block; width: 100%; height: 100%; }
+.pup-who canvas + canvas { position: absolute; inset: 0; pointer-events: none; }
+.pup-who { cursor: crosshair; }
+.pup-when { display: flex; align-items: center; gap: 10px; font-size: 12px; }
+.pup-when input { flex: 1; min-width: 0; accent-color: var(--amber); }
+dialog.pup-pick .pup-say { min-height: 1.75em; margin: 6px 0 8px; font-size: 12px; }
+.pup-pick .terms-foot .row { gap: 8px; margin: 0; flex-wrap: wrap; justify-content: flex-end; }
 .pup-who button { position: absolute; padding: 0; border: 2px solid var(--amber); border-radius: var(--r); background: transparent; cursor: pointer; }
-.pup-who button:hover, .pup-who button:focus-visible { background: rgba(255,255,255,0.22); border-width: 4px; }
+.pup-who button:hover, .pup-who button:focus-visible { background: rgba(255,255,255,0.1); }
+.pup-who button.on { border-width: 4px; }
 .pup-who b { position: absolute; left: 0; top: 0; min-width: 26px; padding: 3px 6px; background: var(--amber); color: #111; font-size: 15px; line-height: 1.2; text-align: center; }
 
 /* ================= スマホ mode (#app.is-mobile) =================
@@ -5689,7 +5696,7 @@ J.drawPuppet = (ctx, plan, t, scale) => {
 /* ============================================================
    JIZURA — 人の切り抜き: finds the people in a photo or a video and clears everything else.
    Runs entirely in the browser with MediaPipe's selfie multiclass model. The files are in vendor/mediapipe/ next to the page
-   (about 32 MB) and are fetched from there the first time they are needed — nothing is sent anywhere.
+   (about 38 MB) and are fetched from there the first time they are needed — nothing is sent anywhere.
    MediaPipe is pinned to 0.10.21: the 1.x releases report usage to Google.
    ============================================================ */
 (() => {
@@ -5706,6 +5713,11 @@ J.loadPose = () => pose || (pose = loadKit().then(({ at, M, files }) => M.PoseLa
   baseOptions: { modelAssetPath: at + 'pose_landmarker_lite.task', delegate: 'CPU' },
   runningMode: 'IMAGE', numPoses: 6, minPoseDetectionConfidence: 0.4, minPosePresenceConfidence: 0.4,
 })).catch(e => { pose = null; noModel(e); }));
+/* whatever lies under a point, for src/09e_thing.js */
+let hand = null;
+J.loadTouch = () => hand || (hand = loadKit().then(({ at, M, files }) => M.InteractiveSegmenter.createFromOptions(files, {
+  baseOptions: { modelAssetPath: at + 'magic_touch.tflite', delegate: 'CPU' }, outputConfidenceMasks: true, outputCategoryMask: false,
+})).catch(e => { hand = null; noModel(e); }));
 J.loadMatte = () => seg || (seg = (async () => {
   const { at, M, files } = await loadKit();
   return M.ImageSegmenter.createFromOptions(files, {
@@ -5825,6 +5837,21 @@ const lookTwice = (S, src, x0, y0, rw, rh) => {
   }
   return { m, w, h };
 };
+/* cuts the shape m (w x h, the part x0, y0, rw x rh of src) out of the picture */
+const lift = (src, m, w, h, x0, y0, rw, rh, body, sharp) => {
+  // snap to the picture's own edges
+  const small = mk(w, h), sx = small.getContext('2d', { willReadFrequently: true }); sx.drawImage(src, x0, y0, rw, rh, 0, 0, w, h);
+  const id = sx.getImageData(0, 0, w, h), d = id.data, g = new Float32Array(w * h);
+  for (let i = 0; i < g.length; i++) g[i] = (d[i * 4] * 0.299 + d[i * 4 + 1] * 0.587 + d[i * 4 + 2] * 0.114) / 255;
+  const al = sharp ? null : snapEdges(m, g, w, h, Math.max(2, Math.round(Math.max(w, h) / 170)), 1e-4);          // the careful one is already sharp
+  for (let i = 0; i < g.length; i++) d[i * 4 + 3] = m[i] < 0.02 ? 0 : 255 * (sharp ? m[i] : J.clamp((al[i] - 0.38) / 0.3));
+  sx.putImageData(id, 0, 0);
+  const out = mk(rw, rh), ox = out.getContext('2d');
+  ox.drawImage(src, -x0, -y0); ox.globalCompositeOperation = 'destination-in'; ox.imageSmoothingQuality = 'high'; ox.drawImage(small, 0, 0, rw, rh);
+  let cx = 0, cn = 0; for (let i = 0; i < m.length; i++) if (m[i] > 0.5) { cx += i % w; cn++; }
+  return { canvas: out, x: x0, y: y0, cx: x0 + (cn ? cx / cn + 0.5 : w / 2) / w * rw,
+    body: { x: x0 + body.x0 / w * rw, y: y0 + body.y0 / h * rh, w: (body.x1 + 1 - body.x0) / w * rw, h: (body.y1 + 1 - body.y0) / h * rh } };
+};
 /* src: a canvas. → { canvas, x, y } the people alone, cropped, and where that crop sits in src; null when nobody is found.
    last: where they were in the video's previous drawing — saves the first look, unless they moved out of that area.
    R: the model from J.loadFineMatte, for the careful version. T: { me, others } from src/09d_target.js, to keep one person only */
@@ -5847,18 +5874,7 @@ J.cutPeople = async (src, last = null, R = null, T = null) => {
   const body = J.keepBodies(m, w, h, 0.35);
   if (last && !T && (!body || (body.x0 < 2 && x0 > 0) || (body.y0 < 2 && y0 > 0) || (body.x1 > w - 3 && x1 < W) || (body.y1 > h - 3 && y1 < H))) return J.cutPeople(src, null, R);   // left the area: look again
   if (!body) return null;
-  // 3. snap to the picture's own edges
-  const small = mk(w, h), sx = small.getContext('2d', { willReadFrequently: true }); sx.drawImage(src, x0, y0, rw, rh, 0, 0, w, h);
-  const id = sx.getImageData(0, 0, w, h), d = id.data, g = new Float32Array(w * h);
-  for (let i = 0; i < g.length; i++) g[i] = (d[i * 4] * 0.299 + d[i * 4 + 1] * 0.587 + d[i * 4 + 2] * 0.114) / 255;
-  const al = sharp ? null : snapEdges(m, g, w, h, Math.max(2, Math.round(Math.max(w, h) / 170)), 1e-4);          // the careful one is already sharp
-  for (let i = 0; i < g.length; i++) d[i * 4 + 3] = m[i] < 0.02 ? 0 : 255 * (sharp ? m[i] : J.clamp((al[i] - 0.38) / 0.3));
-  sx.putImageData(id, 0, 0);
-  const out = mk(rw, rh), ox = out.getContext('2d');
-  ox.drawImage(src, -x0, -y0); ox.globalCompositeOperation = 'destination-in'; ox.imageSmoothingQuality = 'high'; ox.drawImage(small, 0, 0, rw, rh);
-  let cx = 0, cn = 0; for (let i = 0; i < m.length; i++) if (m[i] > 0.5) { cx += i % w; cn++; }
-  return { canvas: out, x: x0, y: y0, cx: x0 + (cn ? cx / cn + 0.5 : w / 2) / w * rw,
-    body: { x: x0 + body.x0 / w * rw, y: y0 + body.y0 / h * rh, w: (body.x1 + 1 - body.x0) / w * rw, h: (body.y1 + 1 - body.y0) / h * rh } };
+  return lift(src, m, w, h, x0, y0, rw, rh, body, sharp);
 };
 
 /* ---------------- video → a paper card for every drawing ---------------- */
@@ -5869,7 +5885,7 @@ const until = (el, ok, bad = 'error', ms = 20000) => new Promise((res, rej) => {
   el.addEventListener(ok, yes); el.addEventListener(bad, no);
 });
 /* the drawings of a video: show(i) puts number i on the canvas cv */
-const openVideo = async file => {
+const openVideo = J.openVideo = async file => {
   const url = URL.createObjectURL(file), v = document.createElement('video'), close = () => { v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url); };
   v.muted = true; v.playsInline = true; v.preload = 'auto';
   try {
@@ -5909,7 +5925,7 @@ J.cutVideo = async (file, { onProgress = () => {}, stop = () => false, small = f
   const V = await openVideo(file);
   try {
     const { n, cv, len } = V;
-    halt(); onProgress(0); await J.loadMatte(); halt();
+    halt(); onProgress(0); await (target && target.point ? J.loadTouch() : J.loadMatte()); halt();
     const raw = new Array(n).fill(null); let done = 0;
     const most = (small ? 18e6 : 45e6) / n;                // pixels one drawing may keep: they all stay in memory
     const cut = (i, r) => {
@@ -5919,7 +5935,23 @@ J.cutVideo = async (file, { onProgress = () => {}, stop = () => false, small = f
       }
       onProgress(++done / n); return new Promise(r2 => setTimeout(r2, 0));
     };
-    if (target) {
+    if (target && target.point) {                          // a thing: from the drawing where it was tapped to the end, then back to the start
+      for (const [from, by] of [[target.i, 1], [target.i - 1, -1]]) {
+        await V.show(target.i); const thing = await J.makeThing(cv, target.point); if (!thing) return null;
+        for (let i = from; i >= 0 && i < n; i += by) {
+          await V.show(i); halt(); const t = await thing.next(cv); let r = null;
+          if (t) {
+            const body = J.keepBodies(t.m, t.n, t.n, 0.35), x0 = Math.max(0, Math.floor(t.q.x)), y0 = Math.max(0, Math.floor(t.q.y)), x1 = Math.min(cv.width, Math.ceil(t.q.x + t.q.w)), y1 = Math.min(cv.height, Math.ceil(t.q.y + t.q.w));
+            if (body && x1 > x0 && y1 > y0) {              // only the part of the square that lies in the picture
+              const k = t.n / t.q.w, w = Math.max(2, Math.round((x1 - x0) * k)), h = Math.max(2, Math.round((y1 - y0) * k)), ox = Math.max(0, Math.round((x0 - t.q.x) * k)), oy = Math.max(0, Math.round((y0 - t.q.y) * k)), m = new Float32Array(w * h);
+              for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) m[y * w + x] = t.m[Math.min(t.n - 1, y + oy) * t.n + Math.min(t.n - 1, x + ox)];
+              r = lift(cv, m, w, h, x0, y0, x1 - x0, y1 - y0, { x0: 0, y0: 0, x1: w - 1, y1: h - 1 }, false);
+            }
+          }
+          await cut(i, r);
+        }
+      }
+    } else if (target) {
       const shots = [];                                    // the room without people, when the camera stands still
       for (let j = 0; j < 24; j++) { await V.show(Math.min(n - 1, Math.floor((j + 0.5) / 24 * n))); halt(); const c = mk(cv.width / 2, cv.height / 2); c.getContext('2d').drawImage(cv, 0, 0, c.width, c.height); shots.push({ c, bodies: await J.findBodies(c) }); await new Promise(r => setTimeout(r, 0)); }
       const room = J.makeRoom(shots.filter(s => s.bodies.length));
@@ -6143,6 +6175,131 @@ J.onlyTarget = (m, w, h, x0, y0, rw, rh, T, who, q, nw) => {
   while (st.length) { const i = st.pop(), x = i % w; if (x > 0) go(i - 1); if (x < w - 1) go(i + 1); if (i >= w) go(i - w); if (i < w * (h - 1)) go(i + w); }
   for (let i = 0; i < m.length; i++) if (!seen[i]) m[i] = 0;
   return core > trunk * 0.4 && had > core * 0.45;          // mostly hidden behind somebody: better to keep the drawing before
+};
+})();
+
+/* ============================================================
+   JIZURA — 選んだ物だけ: follows anything that was tapped (an animal, a costume, a car …) through a video.
+   MediaPipe's interactive model (vendor/mediapipe/magic_touch.tflite) cuts out whatever lies under a point. From one drawing to
+   the next the shape is moved along with the picture, and new points are chosen well inside it.
+   ============================================================ */
+(() => {
+'use strict';
+const G = 128, SEE = 512;                                  // the shape that is carried along; what the model looks at
+const mk = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
+const pixels = (src, q, n) => { const x = mk(n, n).getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high'; x.drawImage(src, -q.x * n / q.w, -q.y * n / q.w, src.width * n / q.w, src.height * n / q.w); return x; };
+/* what lies under the point p of src, seen in the square q → SEE × SEE, 0..1 */
+const touch = (L, seen, q, p) => {
+  let o = null; L.segment(seen, { keypoint: { x: J.clamp((p[0] - q.x) / q.w, 0.002, 0.998), y: J.clamp((p[1] - q.y) / q.w, 0.002, 0.998) } }, r => {
+    const M = r.confidenceMasks[r.confidenceMasks.length - 1], a = M.getAsFloat32Array(), w = M.width, h = M.height; o = new Float32Array(SEE * SEE);
+    for (let y = 0, i = 0; y < SEE; y++) for (let x = 0; x < SEE; x++) o[i++] = a[Math.floor(y * h / SEE) * w + Math.floor(x * w / SEE)];
+  });
+  return o;
+};
+/* only what hangs together with the points */
+const joined = (m, n, starts, th) => {
+  const on = new Uint8Array(n * n), st = [], go = i => { if (!on[i] && m[i] > th) { on[i] = 1; st.push(i); } };
+  for (const i of starts) go(i);
+  while (st.length) { const i = st.pop(), x = i % n; if (x) go(i - 1); if (x < n - 1) go(i + 1); if (i >= n) go(i - n); if (i < n * n - n) go(i + n); }
+  return on;
+};
+/* how deep inside the shape every cell lies, in cells */
+const depth = (s, n) => {
+  const d = new Float32Array(n * n);
+  for (let i = 0; i < d.length; i++) d[i] = s[i] > 0.5 ? 1e3 : 0;
+  for (let y = 0, i = 0; y < n; y++) for (let x = 0; x < n; x++, i++) if (d[i]) d[i] = Math.min(d[i], (x ? d[i - 1] : 0) + 1, (y ? d[i - n] : 0) + 1, (x && y ? d[i - n - 1] : 0) + 1.4, (y && x < n - 1 ? d[i - n + 1] : 0) + 1.4);
+  for (let y = n - 1, i = n * n - 1; y >= 0; y--) for (let x = n - 1; x >= 0; x--, i--) if (d[i]) d[i] = Math.min(d[i], (x < n - 1 ? d[i + 1] : 0) + 1, (y < n - 1 ? d[i + n] : 0) + 1, (x < n - 1 && y < n - 1 ? d[i + n + 1] : 0) + 1.4, (y < n - 1 && x ? d[i + n - 1] : 0) + 1.4);
+  return d;
+};
+/* a few points well inside, far from each other */
+const inside = (s, n, count) => {
+  const d = depth(s, n), out = [];
+  for (let k = 0; k < count; k++) {
+    let best = -1, top = 1.5;
+    for (let i = 0; i < d.length; i++) { if (!d[i]) continue; let v = d[i]; const x = i % n, y = (i - x) / n; for (const p of out) v = Math.min(v, Math.hypot(x - p[0], y - p[1]) * 0.45); if (v > top) { top = v; best = i; } }
+    if (best < 0) break; out.push([best % n, Math.floor(best / n)]);
+  }
+  return out;
+};
+const bin = (d, i) => (d[i * 4] >> 5) * 64 + (d[i * 4 + 1] >> 5) * 8 + (d[i * 4 + 2] >> 5);
+const boxOf = (s, n, q) => { let x0 = n, y0 = n, x1 = -1, y1 = -1, c = 0; for (let i = 0; i < s.length; i++) if (s[i] > 0.5) { const x = i % n, y = (i - x) / n; c++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } const k = q.w / n; return c ? { x: q.x + x0 * k, y: q.y + y0 * k, w: (x1 + 1 - x0) * k, h: (y1 + 1 - y0) * k, area: c * k * k } : null; };
+const around = (b, f) => { const w = Math.max(48, Math.max(b.w, b.h) * f); return { x: b.x + b.w / 2 - w / 2, y: b.y + b.h / 2 - w / 2, w }; };
+const shrink = m => { const o = new Float32Array(G * G), k = SEE / G; for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) { let s = 0; for (let b = 0; b < k; b++) for (let a = 0; a < k; a++) s += m[(y * k + b) * SEE + x * k + a]; o[y * G + x] = s / k / k; } return o; };
+
+/* the thing at the point p. → { next(canvas), box } ; next → { m, n, q: the square } or null */
+J.makeThing = async (src, p) => {
+  const L = await J.loadTouch(), W = src.width, H = src.height, starts = q => [Math.floor(J.clamp((p[1] - q.y) / q.w, 0, 0.999) * SEE) * SEE + Math.floor(J.clamp((p[0] - q.x) / q.w, 0, 0.999) * SEE)];
+  let q = { x: 0, y: 0, w: Math.max(W, H) }, m = null, box = null;
+  for (const f of [1, 1.5, 1.5]) {                         // the whole picture, then closer
+    if (box) q = around(box, f);
+    const a = touch(L, pixels(src, q, SEE).canvas, q, p), on = joined(a, SEE, starts(q), 0.4); for (let i = 0; i < a.length; i++) if (!on[i]) a[i] = 0;
+    const b = boxOf(a, SEE, q); if (!b || b.area < W * H * 0.0004) break; m = a; box = b;
+  }
+  if (!m) return null;
+  let at = { s: shrink(m), q, box }, v = [0, 0], lost = 0, area = box.area; const mine = new Float32Array(512), rest = new Float32Array(512);
+  /* the colours of the thing and of what surrounds it */
+  const learn = (c, a, k) => {
+    const d = pixels(c, a.q, G).getImageData(0, 0, G, G).data, A = new Float32Array(512), B = new Float32Array(512); let na = 0, nb = 0;
+    for (let i = 0; i < G * G; i++) { if (d[i * 4 + 3] < 128) continue; if (a.s[i] > 0.8) { A[bin(d, i)]++; na++; } else if (a.s[i] < 0.1) { B[bin(d, i)]++; nb++; } }
+    for (let i = 0; i < 512; i++) { mine[i] += (A[i] / (na || 1) - mine[i]) * k; rest[i] += (B[i] / (nb || 1) - rest[i]) * k; }
+  };
+  learn(src, at, 1);
+  /* how the picture moved under the shape: the best match of a small copy, first roughly, then finer */
+  let old = null;
+  const small = 64, view = c => { const d = pixels(c, around(at.box, 2.2), small * 2).getImageData(0, 0, small * 2, small * 2).data, o = new Float32Array(small * small * 4 * 3); for (let i = 0; i < small * small * 4; i++) { o[i * 3] = d[i * 4]; o[i * 3 + 1] = d[i * 4 + 1]; o[i * 3 + 2] = d[i * 4 + 2]; } return o; };
+  old = view(src);
+  const move = c => {
+    const now = view(c), n = small * 2, V = around(at.box, 2.2), k = V.w / n, cells = [];
+    for (let y = 0; y < n; y += 2) for (let x = 0; x < n; x += 2) { const a = Math.floor((V.x + (x + 0.5) * k - at.q.x) / at.q.w * G), b = Math.floor((V.y + (y + 0.5) * k - at.q.y) / at.q.w * G); if (a >= 0 && b >= 0 && a < G && b < G && at.s[b * G + a] > 0.5) cells.push([x, y]); }
+    const off = (dx, dy) => { let s = 0, c2 = 0; for (const [x, y] of cells) { const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= n || Y >= n) continue; const i = (y * n + x) * 3, j = (Y * n + X) * 3; s += Math.min(90, Math.abs(old[i] - now[j]) + Math.abs(old[i + 1] - now[j + 1]) + Math.abs(old[i + 2] - now[j + 2])); c2++; } return c2 > cells.length * 0.5 ? s / c2 + Math.hypot(dx - v[0] / k, dy - v[1] / k) * 0.12 : Infinity; };
+    let best = [0, 0], cost = off(0, 0);
+    for (const [r, st] of [[24, 3], [3, 1]]) { const [a, b] = best; for (let y = -r; y <= r; y += st) for (let x = -r; x <= r; x += st) { const e = off(a + x, b + y); if (e < cost) { cost = e; best = [a + x, b + y]; } } }
+    return [best[0] * k, best[1] * k];
+  };
+  return {
+    shape: { m, n: SEE, q },
+    async next(c) {
+      const d = lost ? [v[0], v[1]] : move(c), was = { s: at.s, q: { x: at.q.x + d[0], y: at.q.y + d[1], w: at.q.w } }, B = { x: at.box.x + d[0], y: at.box.y + d[1], w: at.box.w, h: at.box.h };
+      const q = around(B, 1.5 + Math.min(lost, 5) * 0.15), pic = pixels(c, q, SEE), px = pixels(c, q, G).getImageData(0, 0, G, G).data;
+      // the old shape in the new square
+      const s = new Float32Array(G * G), own = new Float32Array(G * G);
+      for (let y = 0, i = 0; y < G; y++) for (let x = 0; x < G; x++, i++) {
+        const a = Math.floor((q.x + (x + 0.5) / G * q.w - was.q.x) / was.q.w * G), b = Math.floor((q.y + (y + 0.5) / G * q.w - was.q.y) / was.q.w * G), X = q.x + (x + 0.5) / G * q.w, Y = q.y + (y + 0.5) / G * q.w;
+        s[i] = a >= 0 && b >= 0 && a < G && b < G && X > 0 && Y > 0 && X < W && Y < H ? was.s[b * G + a] : 0;
+        const k = bin(px, i); own[i] = (mine[k] + 1e-4) / (mine[k] + rest[k] + 2e-4);
+      }
+      const pts = inside(s.map((x, i) => x * (own[i] > 0.35 ? 1 : 0.4)), G, 3); if (!pts.length) pts.push(...inside(s, G, 1)); if (!pts.length) { lost++; return null; }
+      const all = [];
+      for (const [x, y] of pts) {
+        const a = touch(L, pic.canvas, q, [q.x + (x + 0.5) / G * q.w, q.y + (y + 0.5) / G * q.w]), g = shrink(a); let both = 0, any = 0, like = 0, n = 0;
+        for (let i = 0; i < g.length; i++) { const A = g[i] > 0.5, C = s[i] > 0.5; if (A && C) both++; if (A || C) any++; if (A) { like += own[i]; n++; } }
+        all.push({ a, fit: any ? both / any * (0.4 + 0.6 * like / (n || 1)) : 0, iou: any ? both / any : 0 });
+        await new Promise(r => setTimeout(r, 0));
+        if (all.length === 1 && all[0].iou > 0.86) break;          // as expected: no need to ask again
+      }
+      all.sort((a, b) => b.fit - a.fit); const top = all[0], use = all.filter(a => a.fit > top.fit * 0.75);
+      if (top.iou < (lost ? 0.25 : 0.35)) { lost++; v = [v[0] * 0.7, v[1] * 0.7]; return null; }
+      const m = new Float32Array(SEE * SEE);
+      if (use.length === 3) for (let i = 0; i < m.length; i++) { const x = use[0].a[i], y = use[1].a[i], z = use[2].a[i]; m[i] = Math.max(Math.min(x, y), Math.min(Math.max(x, y), z)); }          // one of three may be wrong
+      else m.set(top.a);
+      // where the shape already was, any of them will do: a point on the head may bring only the head
+      const had = depth(s, G);
+      if (all.length > 1) for (let y = 0, i = 0; y < SEE; y++) for (let x = 0; x < SEE; x++, i++) { const j = Math.floor(y * G / SEE) * G + Math.floor(x * G / SEE); if (had[j] > 1.5 && own[j] > 0.3) for (const o of all) if (o.a[i] > m[i]) m[i] = o.a[i]; }
+      // something new that sticks to it and has the colours of the surroundings is not it
+      const out = depth(s.map(x => 1 - x), G), keep = new Float32Array(G * G);
+      for (let i = 0; i < keep.length; i++) keep[i] = J.clamp(1.15 - J.clamp((out[i] - 2) / 3) * J.clamp((0.7 - own[i]) / 0.3) * 1.15 - J.clamp((out[i] - 14) / 6));
+      const R = SEE / G;
+      for (let y = 0, i = 0; y < SEE; y++) for (let x = 0; x < SEE; x++, i++) {
+        const u = J.clamp((x + 0.5) / R - 0.5, 0, G - 1.001), w = J.clamp((y + 0.5) / R - 0.5, 0, G - 1.001), a = Math.floor(u), b = Math.floor(w), e = u - a, f = w - b, j = b * G + a;
+        m[i] *= J.clamp((keep[j] * (1 - e) + keep[j + 1] * e) * (1 - f) + (keep[j + G] * (1 - e) + keep[j + G + 1] * e) * f);
+      }
+      const on = joined(m, SEE, pts.map(([x, y]) => Math.floor((y + 0.5) * R) * SEE + Math.floor((x + 0.5) * R)), 0.3); for (let i = 0; i < m.length; i++) if (!on[i]) m[i] = 0;
+      const g = shrink(m), b = boxOf(g, G, q);
+      if (!b || b.area < area * 0.3 || b.area > area * 2.2) { lost++; return null; }
+      area += (b.area - area) * 0.5; v = [0, 1].map(i => d[i] * 0.7 + v[i] * 0.3); lost = 0; at = { s: g, q, box: b }; old = view(c); learn(c, at, 0.08);
+      return { m, n: SEE, q };
+    },
+  };
 };
 })();
 
@@ -60430,7 +60587,7 @@ function buildPuppetUI() {
       + chk('cut', '배경 자동 제거', '단색 배경은 그대로 지우고, 배경이 복잡한 사진은 사람만 오려냅니다. 동영상은 항상 사람만 오려냅니다')
       + `<div class="pup-fine" hidden>${chk('fine', '깔끔하게 오려내기(시간이 걸림)', '손발과 윤곽까지 꼼꼼하게 오려냅니다. 처음 사용할 때 약 90MB를 불러옵니다')}</div>`
       + chk('outline', '흰 종이 테두리') + chk('stick', '막대 붙이기')
-      + `</div><p class="note">사람, 동물, 물건 등 어떤 이미지든 종이 인형처럼 움직입니다. 동영상은 처음 20초에서 사람만 오려냅니다(소리는 쓰지 않음). 여러 명이 찍혀 있으면 오려낼 사람을 선택할 수 있습니다. 처음 오려낼 때 약 32MB를 불러옵니다. 이미지와 동영상은 이 브라우저 안에서만 사용됩니다.</p>`;
+      + `</div><p class="note">사람, 동물, 물건 등 어떤 이미지든 종이 인형처럼 움직입니다. 동영상은 처음 20초에서 선택한 사람이나 물건만 오려냅니다(소리는 쓰지 않음). 처음 오려낼 때 약 38MB를 불러옵니다. 이미지와 동영상은 이 브라우저 안에서만 사용됩니다.</p>`;
   });
 }
 function syncPuppet() {
@@ -60484,23 +60641,49 @@ const needsPeople = f => { if (!f || !f.img || f.cut || !J.cleanPuppet(S.project
 const keepPuppet = async (side, f) => J.savePuppetFile(side, f.file, f.clip ? { clip: await J.packClip(f.clip) } : f.cut ? { cut: await new Promise(r => f.cut.toBlob(r, 'image/png')) } : {});
 const isVideoFile = f => /^video\//i.test(f.type || '') || /\.(mp4|webm|mov|m4v)$/i.test(f.name || '');
 /* a video: only its people are used */
-/* several people in the video: which one? → { i, body, alone }, null for everybody, undefined when cancelled */
-function choosePerson(found) {
-  const { picture, bodies } = found, W = picture.width, H = picture.height;
-  return new Promise(done => {
-    const dlg = document.createElement('dialog'); dlg.className = 'terms pup-pick';
-    dlg.innerHTML = '<h2>오려낼 사람을 선택하세요</h2><p>선택한 사람만 따라가며 오려냅니다. 다른 사람과 배경은 들어가지 않습니다.</p><div class="pup-who"></div><div class="terms-foot"><button type="button" class="ghost" value="stop">취소</button><button type="button" value="all">모두 오려내기</button></div>';
-    let answer; const box = dlg.querySelector('.pup-who'), end = v => { answer = v; dlg.close(); };
-    picture.setAttribute('aria-hidden', 'true'); box.style.setProperty('--shape', W / H); box.appendChild(picture);
-    bodies.slice().sort((a, b) => a.c[0] - b.c[0]).forEach((b, k) => {
+/* what to cut out: press on it, see its shape, then say whether to follow it as a person (their skeleton) or as a shape (anything else).
+   Both are offered inside a person's frame: somebody in a costume has a skeleton too.
+   → { i, body, alone } or { i, point }, null for everybody, undefined when cancelled */
+async function chooseTarget(file, found) {
+  const V = await J.openVideo(file), W = V.cv.width, H = V.cv.height, dlg = document.createElement('dialog'); let at = found ? found.i : V.n >> 1, bodies = found ? found.bodies : [], turn = 0, answer;
+  dlg.className = 'terms pup-pick';
+  dlg.innerHTML = '<h2>오려낼 대상을 선택하세요</h2><p>오려낼 사람이나 물건 위를 누르세요. 선택한 대상만 따라가며 오려냅니다.</p><div class="pup-who"></div><label class="pup-when"><span>장면 바꾸기</span><input type="range" min="0" step="1"></label><p class="note pup-say" role="status"></p><div class="terms-foot"><button type="button" class="ghost" value="stop">취소</button><span class="row"><button type="button" value="all">모두 오려내기</button><button type="button" value="go" hidden>이 모양 오려내기 (동물·물건)</button><button type="button" value="who" hidden>이 사람 오려내기</button></span></div>';
+  const box = dlg.querySelector('.pup-who'), say = t => { dlg.querySelector('.pup-say').textContent = t; }, go = dlg.querySelector('[value=go]'), who = dlg.querySelector('[value=who]'), all = dlg.querySelector('[value=all]'), when = dlg.querySelector('input'), glow = document.createElement('canvas'); let point = null, person = null;
+  const end = v => { answer = v; dlg.close(); };
+  glow.width = W; glow.height = H; box.style.setProperty('--shape', W / H); box.append(V.cv, glow); when.max = V.n - 1; when.value = at;
+  const clear = () => { point = person = null; go.hidden = who.hidden = true; box.querySelectorAll('.on').forEach(el => el.classList.remove('on')); glow.getContext('2d').clearRect(0, 0, W, H); say(''); };
+  const frames = () => {
+    box.querySelectorAll('button').forEach(el => el.remove()); all.hidden = !found;
+    bodies.slice().sort((p, q) => p.c[0] - q.c[0]).forEach((b, k) => {
       const x0 = J.clamp(b.box.x, 0, W), y0 = J.clamp(b.box.y, 0, H), x1 = J.clamp(b.box.x + b.box.w, 0, W), y1 = J.clamp(b.box.y + b.box.h, 0, H), el = document.createElement('button');
       el.type = 'button'; el.innerHTML = `<b>${k + 1}</b>`; Object.assign(el.style, { left: x0 / W * 100 + '%', top: y0 / H * 100 + '%', width: (x1 - x0) / W * 100 + '%', height: (y1 - y0) / H * 100 + '%', zIndex: 1000 - Math.round((x1 - x0) * (y1 - y0) / (W * H) * 900) });      // a small one stays reachable in front of a big one
-      el.addEventListener('click', () => end({ i: found.i, body: b, alone: false })); box.appendChild(el);
+      el.pick = b; box.appendChild(el);
     });
-    dlg.querySelector('[value=all]').addEventListener('click', () => end(null)); dlg.querySelector('[value=stop]').addEventListener('click', () => end(undefined));
-    dlg.addEventListener('close', () => { dlg.remove(); done(answer); });
-    document.body.appendChild(dlg); if (dlg.showModal) dlg.showModal(); else end(null);
-  });
+  };
+  try {
+    await V.show(at); frames();
+    const scene = async () => {                            // another moment of the video: who is there?
+      const my = ++turn; clear(); bodies = []; frames(); at = +when.value; await V.show(at); if (my !== turn) return;
+      try { const b = await J.findBodies(V.cv); if (my === turn) { bodies = b; frames(); } } catch (e) { console.warn('pose', e); }
+    };
+    let queue = Promise.resolve(); when.addEventListener('input', () => { queue = queue.then(() => +when.value === at ? null : scene()).catch(e => console.warn('scene', e)); });
+    box.addEventListener('click', async e => {
+      const el = e.target.closest('button'), r = box.getBoundingClientRect(), my = ++turn; let p = [(e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H];
+      clear(); say('모양을 찾는 중…');
+      if (el) { person = el.pick; el.classList.add('on'); who.hidden = false; if (!e.detail) p = person.c; }          // from the keyboard: the middle of the body
+      try {
+        const T = await J.makeThing(V.cv, p); if (my !== turn) return;
+        if (!T) { say('여기서는 모양을 찾지 못했습니다. 다른 곳을 누르세요'); return; }
+        const n = T.shape.n, c = document.createElement('canvas'); c.width = c.height = n; const x = c.getContext('2d'), d = x.createImageData(n, n);
+        for (let i = 0; i < n * n; i++) { d.data[i * 4] = 255; d.data[i * 4 + 1] = 176; d.data[i * 4 + 3] = J.clamp(T.shape.m[i]) * 150; }
+        x.putImageData(d, 0, 0); glow.getContext('2d').drawImage(c, T.shape.q.x, T.shape.q.y, T.shape.q.w, T.shape.q.w); say('모양이 다르면 다른 곳을 누르세요'); point = p; go.hidden = false;
+      } catch (err) { console.warn('touch', err); if (my === turn) say('여기서는 모양을 찾지 못했습니다. 다른 곳을 누르세요'); }
+    });
+    all.addEventListener('click', () => end(null)); who.addEventListener('click', () => { if (person) end({ i: at, body: person, alone: !!(found && found.alone) }); }); go.addEventListener('click', () => { if (point) end({ i: at, point }); }); dlg.querySelector('[value=stop]').addEventListener('click', () => end(undefined));
+    document.body.appendChild(dlg); if (!dlg.showModal) return null;
+    await new Promise(done => { dlg.addEventListener('close', done); dlg.showModal(); });
+    return answer;
+  } finally { turn++; dlg.remove(); V.close(); }
 }
 async function loadPuppetVideo(f) {
   const my = ++PUP.seq.front; pause();
@@ -60512,18 +60695,18 @@ async function loadPuppetVideo(f) {
     let found = null, target = null;
     try { found = await J.findPeopleInVideo(f, { stop }); } catch (e) { if (stop()) return; if (e.code !== 'model') throw e; console.warn('pose', e); }          // without skeletons: everybody, as they are
     if (stop()) return;
-    if (found) target = found.bodies.length > 1 ? await choosePerson(found) : { i: found.i, body: found.bodies[0], alone: found.alone };
+    target = await chooseTarget(f, found);
     if (stop()) return;
     if (target === undefined) { PUP.seq.front++; puppetBusy(null); return; }
     puppetBusy(0, '오려내기 준비 중…');
-    const R = await fineMatte(); if (stop()) return;
-    const clip = await J.cutVideo(f, { R, target, small: S.mode === 'mobile', stop, onProgress: k => { if (my === PUP.seq.front) puppetBusy(k, k ? `사람을 오려내는 중… ${Math.round(k * 100)}%` : '오려내기 준비 중…'); } });
+    const R = target && target.point ? null : await fineMatte(); if (stop()) return;
+    const clip = await J.cutVideo(f, { R, target, small: S.mode === 'mobile', stop, onProgress: k => { if (my === PUP.seq.front) puppetBusy(k, k ? target && target.point ? `선택한 대상을 오려내는 중… ${Math.round(k * 100)}%` : `사람을 오려내는 중… ${Math.round(k * 100)}%` : '오려내기 준비 중…'); } });
     if (my !== PUP.seq.front) return;
     puppetBusy(null);
-    if (!clip) { toast('이 동영상에서 사람을 찾지 못했습니다'); return; }
+    if (!clip) { toast(target ? '선택한 대상을 따라가지 못했습니다. 다른 장면에서 선택해 보세요' : '이 동영상에서 사람을 찾지 못했습니다'); return; }
     PUP.front = { file: f, clip, name: f.name || '' }; S.project.puppet = J.cleanPuppet(Object.assign({}, S.project.puppet, { from: 0, to: 0 })); buildPuppetArt(); setPuppet('on', true);
     const kept = await keepPuppet('front', PUP.front);
-    toast(!kept ? '종이 인형을 넣었습니다(이 브라우저에 저장할 수 없으니 다음에 다시 선택하세요)' : clip.trimmed ? `동영상의 처음 ${J.MATTE_SEC}초에서 사람만 오려냈습니다` : '동영상에서 사람만 오려냈습니다');
+    toast(!kept ? '종이 인형을 넣었습니다(이 브라우저에 저장할 수 없으니 다음에 다시 선택하세요)' : target ? '동영상에서 선택한 대상만 오려냈습니다' : clip.trimmed ? `동영상의 처음 ${J.MATTE_SEC}초에서 사람만 오려냈습니다` : '동영상에서 사람만 오려냈습니다');
   } catch (e) {
     if (my !== PUP.seq.front) return;
     console.warn('matte', e); puppetBusy(null); toast(matteFailed(e) || '이 동영상을 불러오지 못했습니다. MP4로 시도해 보세요');
