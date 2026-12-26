@@ -420,6 +420,12 @@ button.small.primary { padding: 4px 12px; }
 .ref-box .ref-mode { width: auto; padding: 3px 6px; font-size: 12px; }
 .ref-box .ref-alpha { width: 72px; }
 
+.pup-host .pup-name { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
+.pup-host .row { gap: 6px; margin-bottom: 8px; }
+.pup-host .pup-opts .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 10px; }
+.pup-host .field input[type=range] { width: 100%; accent-color: var(--amber); }
+.pup-host .note { margin-bottom: 0; }
+
 /* ================= スマホ mode (#app.is-mobile) =================
    one column: sticky header with おまかせ, the preview right under it, then folding sections */
 .omk-top, .menu-btn { display: none; }
@@ -675,6 +681,7 @@ button.small.primary { padding: 4px 12px; }
             <button id="eCut" title="只換版面與動態的組合">編排</button>
           </div>
         </div>
+        <div class="easy-sec pup-host"></div>
         <div class="easy-sec">
           <h3>匯出</h3>
           <div class="fields">
@@ -755,6 +762,7 @@ button.small.primary { padding: 4px 12px; }
           <label class="field">種子<input id="seed" type="number" step="1"></label>
           <label class="field">&nbsp;<button id="btnSeed" class="ghost">新種子</button></label>
         </div>
+        <div class="pup-host"></div>
         <p class="note">相同的種子會產生相同的編排。要逐行「重新抽選」或「鎖定」，請使用左側的行清單。</p>
       </div>
 
@@ -3577,6 +3585,7 @@ J.defaultProject = () => ({
   enabled: Object.fromEntries(J.GROUP_KEYS.map(g => [g, Object.fromEntries(J.order(g).map(k => [k, true]))])),
   timing: { bpm: 0, offset: 0.4, snap: true, tail: 0.9, lastDur: 0, tailFixed: false, lineTimes: {}, lineScale: 1 },
   fadeOut: { video: 0, audio: 0 },
+  puppet: null,                   // 紙人形（ペープサート）: J.defaultPuppet() once a picture is chosen
   overrides: {},
   locks: { tech: {}, params: {} },   // groups and values Randomize / Shuffle must not change (UI side only)
   colors: { enabled: false },
@@ -3890,6 +3899,7 @@ J.plan = (project, audio) => {
     fadeOut: { video: Math.max(0, +((project.fadeOut && project.fadeOut.video) || 0)), audio: Math.max(0, +((project.fadeOut && project.fadeOut.audio) || 0)) },
     lang: J.resolveLang ? J.resolveLang(project) : 'ja',   // 歌詞の言語 (auto → detected)
   };
+  if (project.puppet && project.puppet.on && J.cleanPuppet) plan.puppet = J.cleanPuppet(project.puppet);   // 紙人形
   if (J.setLang) J.setLang(plan.lang);                     // chunking + measuring below use this language
   if (J.setTypeset) J.setTypeset(plan.typeset);
   const beats = plan.beats;
@@ -5020,6 +5030,10 @@ class Renderer {
       ctx.restore();
       ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; ctx.filter = 'none';
     }
+    // ---------- 紙人形 (ペープサート) behind the lyrics ----------
+    // with a key background the frame is made monochrome at the end, so there it is always drawn last, in colour
+    const pup = plan.puppet && J.puppetArt && !opt.noPuppet ? (key ? 'key' : plan.puppet.layer) : null;
+    if (pup === 'back' && layer !== 'front') J.drawPuppet(ctx, plan, tq, scale);
     const shx = J.rs(step, 71) * shake * 16 * u, shy = J.rs(step, 72) * shake * 11 * u;
     // ---------- content passes ----------
     const passes = [
@@ -5101,7 +5115,7 @@ class Renderer {
       if (lt < dur && prev && Math.abs(prev.end - mainCut.start) < 0.06) {
         const A = this.ensure(this.transA || (this.transA = mk(2, 2)), cw, ch), B = this.ensure(this.transB || (this.transB = mk(2, 2)), cw, ch);
         const bx = B.getContext('2d'); bx.setTransform(1, 0, 0, 1, 0, 0); bx.globalCompositeOperation = 'copy'; bx.drawImage(ctx.canvas, 0, 0); bx.globalCompositeOperation = 'source-over';
-        this.frame(A.getContext('2d'), plan, Math.max(prev.start, prev.end - 1e-3), Object.assign({}, opt, { noTrans: true, noPost: true, noHud: true }));
+        this.frame(A.getContext('2d'), plan, Math.max(prev.start, prev.end - 1e-3), Object.assign({}, opt, { noTrans: true, noPost: true, noHud: true, noPuppet: pup !== 'back' }));
         const psc = st.schemes[prev.scheme % st.schemes.length] || st.schemes[0];
         ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; ctx.filter = 'none';
         try { J.TRANS[mainCut.trans].draw(ctx, A, B, J.clamp(lt / dur), { cw, ch, sc, scPrev: psc, st, P: mainCut.transP || {}, step, t, scale, allowFilter, seed: mainCut.seed | 0, tmp: (w, h) => this.ensure(this.transC || (this.transC = mk(2, 2)), w, h) }); }
@@ -5109,6 +5123,7 @@ class Renderer {
         ctx.restore();
       }
     }
+    if (pup === 'front' && layer !== 'back') J.drawPuppet(ctx, plan, tq, scale);
     // ---------- HUD ----------
     if (plan.hud && !opt.noHud && layer !== 'back') {
       const env = this.makeEnv(ctx, plan, mainCut, sc, { pass: 'main', t: tq, lt: 0, ltb: 0, step, scale, allowFilter, energy, beat: beatInfo });
@@ -5118,6 +5133,7 @@ class Renderer {
     // ---------- post ----------
     if (!opt.noPost) this.post(ctx, plan, t, tq, step, sc, scale, opt, allowFilter);
     if (key && !opt.noPost) this.keyFinish(ctx, key, opt);
+    if (pup === 'key' && layer !== 'back') J.drawPuppet(ctx, plan, tq, scale);
     if (!opt.noPost && plan.fadeOut && plan.fadeOut.video > 0) this.fadeFinish(ctx, plan, t, key, opt);
   }
 
@@ -5166,7 +5182,7 @@ class Renderer {
     const key = A.index + ':' + B.index + ':' + cw + 'x' + ch + ':' + scale.toFixed(4), M = this.morphCache.map;
     if (M.has(key)) return M.get(key);
     const cv = this.ensure(this.morphCv || (this.morphCv = mk(2, 2)), cw, ch), x = cv.getContext('2d');
-    const o2 = { scale, noPost: true, noHud: true, noTrans: true, noGhost: true, transparent: opt.transparent, fast: true };
+    const o2 = { scale, noPost: true, noHud: true, noTrans: true, noGhost: true, transparent: opt.transparent, fast: true, noPuppet: true };
     const la = [], lb = [];
     this.frame(x, plan, Math.max(A.start, A.end - 1e-3), Object.assign({}, o2, { glyphLog: la }));
     this.frame(x, plan, B.start + B.morph.dur + 1e-3, Object.assign({}, o2, { glyphLog: lb }));
@@ -5455,6 +5471,189 @@ J.Renderer = Renderer;
 })();
 
 /* ============================================================
+   JIZURA — 紙人形（ペープサート）: a picture (a person, an animal, a thing…) cut out like a paper card on a
+   stick and played by hand — it sways, hops, turns over, walks and bows in time with the song.
+   The settings live in project.puppet (→ plan.puppet); the picture itself stays outside the plan, in J.puppetArt.
+   ============================================================ */
+(() => {
+'use strict';
+const TAU = Math.PI * 2;
+const mk = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
+
+J.PUPPET_MOTIONS = ['auto', 'sway', 'hop', 'flip', 'walk', 'bow'];
+J.PUPPET_POS = ['left', 'center', 'right', 'alt'];
+J.defaultPuppet = () => ({ on: true, motion: 'auto', pos: 'right', show: 'always', layer: 'front', size: 0.7, amount: 1, cut: true, outline: true, stick: true });
+/* project files are untrusted: only known values, numbers inside their range */
+J.cleanPuppet = p => {
+  const o = J.defaultPuppet(); if (!p || typeof p !== 'object') return o;
+  const num = (v, a, b, d) => (v != null && Number.isFinite(+v) ? J.clamp(+v, a, b) : d);
+  for (const k of ['on', 'cut', 'outline', 'stick']) if (typeof p[k] === 'boolean') o[k] = p[k];
+  if (J.PUPPET_MOTIONS.includes(p.motion)) o.motion = p.motion;
+  if (J.PUPPET_POS.includes(p.pos)) o.pos = p.pos;
+  if (p.show === 'line') o.show = 'line';
+  if (p.layer === 'back') o.layer = 'back';
+  o.size = num(p.size, 0.2, 1, o.size); o.amount = num(p.amount, 0.2, 1.6, o.amount);
+  return o;
+};
+
+/* ---------------- picture → paper card ---------------- */
+/* Clears a plain background: starts at the picture's edge and spreads over pixels close to the edge colour.
+   Returns 'alpha' (already cut out), 'cut' (background cleared) or 'busy' (a photo-like background: left as it is). */
+J.clearPlainBackground = (data, w, h) => {
+  const n = w * h; let clear = 0;
+  for (let i = 0; i < n; i++) if (data[i * 4 + 3] < 128) clear++;
+  if (clear > n * 0.01) return 'alpha';
+  const edge = [];
+  const stepX = Math.max(1, Math.floor(w / 200)), stepY = Math.max(1, Math.floor(h / 200));
+  for (let x = 0; x < w; x += stepX) edge.push(x, (h - 1) * w + x);
+  for (let y = 0; y < h; y += stepY) edge.push(y * w, y * w + w - 1);
+  // the most common edge colour (coarse bins, then the mean of the winning bin)
+  const bins = new Map();
+  for (const i of edge) {
+    const r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2], k = (r >> 5) << 6 | (g >> 5) << 3 | (b >> 5);
+    const e = bins.get(k) || [0, 0, 0, 0]; e[0] += r; e[1] += g; e[2] += b; e[3]++; bins.set(k, e);
+  }
+  let best = null; for (const e of bins.values()) if (!best || e[3] > best[3]) best = e;
+  const R = best[0] / best[3], G = best[1] / best[3], B = best[2] / best[3];
+  const dist = i => Math.hypot(data[i * 4] - R, data[i * 4 + 1] - G, data[i * 4 + 2] - B);
+  const TOL = 42;
+  let near = 0; for (const i of edge) if (dist(i) < TOL) near++;
+  if (near < edge.length * 0.6) return 'busy';
+  const gone = new Uint8Array(n), stack = new Int32Array(n); let sp = 0, count = 0;
+  const push = i => { if (!gone[i] && dist(i) < TOL) { gone[i] = 1; count++; stack[sp++] = i; } };
+  for (let x = 0; x < w; x++) { push(x); push((h - 1) * w + x); }
+  for (let y = 0; y < h; y++) { push(y * w); push(y * w + w - 1); }
+  while (sp) {
+    const i = stack[--sp], x = i % w;
+    if (x > 0) push(i - 1); if (x < w - 1) push(i + 1); if (i >= w) push(i - w); if (i < n - w) push(i + w);
+  }
+  if (count > n * 0.985) return 'busy';                    // nothing would be left
+  for (let i = 0; i < n; i++) {
+    if (gone[i]) { data[i * 4 + 3] = 0; continue; }
+    const x = i % w;                                       // soften the rim, which is blended with the old background
+    if ((x > 0 && gone[i - 1]) || (x < w - 1 && gone[i + 1]) || (i >= w && gone[i - w]) || (i < n - w && gone[i + w])) data[i * 4 + 3] = Math.round(255 * J.clamp(dist(i) / (TOL * 2.5), 0.25, 1));
+  }
+  return 'cut';
+};
+const tinted = (src, color) => { const c = mk(src.width, src.height), x = c.getContext('2d'); x.drawImage(src, 0, 0); x.globalCompositeOperation = 'source-in'; x.fillStyle = color; x.fillRect(0, 0, c.width, c.height); return c; };
+/* img: anything drawImage takes. → { card, shade, shadow, w, h, how } — the finished paper card, its black outline and its soft shadow */
+J.makePuppetCard = (img, iw, ih, opt = {}) => {
+  const MAX = 1200, k = Math.min(1, MAX / Math.max(iw, ih));
+  const src = mk(iw * k, ih * k), sx = src.getContext('2d', { willReadFrequently: true });
+  sx.imageSmoothingQuality = 'high'; sx.drawImage(img, 0, 0, src.width, src.height);
+  const id = sx.getImageData(0, 0, src.width, src.height), d = id.data;
+  let how = 'as-is';
+  if (opt.cut !== false) { how = J.clearPlainBackground(d, src.width, src.height); if (how === 'cut') sx.putImageData(id, 0, 0); }
+  // crop to what is visible
+  let x0 = src.width, y0 = src.height, x1 = -1, y1 = -1;
+  for (let y = 0; y < src.height; y++) for (let x = 0; x < src.width; x++) if (d[(y * src.width + x) * 4 + 3] > 24) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  if (x1 < x0) return null;                                // an empty picture
+  const w = x1 - x0 + 1, h = y1 - y0 + 1, rim = opt.outline === false ? 0 : Math.max(3, Math.max(w, h) * 0.018), pad = Math.ceil(rim) + 2;
+  const base = mk(w + pad * 2, h + pad * 2); base.getContext('2d').drawImage(src, x0, y0, w, h, pad, pad, w, h);
+  let card = base;
+  if (rim) {                                               // the white paper left around the picture
+    card = mk(base.width, base.height); const cx = card.getContext('2d'), paper = tinted(base, '#fbf8f1');
+    for (let r = rim; r > 0; r -= Math.max(2, rim / 4)) for (let a = 0; a < 32; a++) cx.drawImage(paper, Math.cos(a / 32 * TAU) * r, Math.sin(a / 32 * TAU) * r);
+    cx.drawImage(paper, 0, 0); cx.drawImage(base, 0, 0);
+  }
+  const shade = tinted(card, '#000000');
+  // soft shadow: quarter size, blurred with shadowBlur (ctx.filter is missing in some browsers)
+  const q = 0.25, m = 16, shadow = mk(card.width * q + m * 2, card.height * q + m * 2), hx = shadow.getContext('2d');
+  hx.shadowColor = '#000000'; hx.shadowBlur = 9; hx.shadowOffsetX = 4000;
+  hx.drawImage(shade, m - 4000, m, card.width * q, card.height * q);
+  return { card, shade, shadow, sm: m / q, w: card.width, h: card.height, how };
+};
+J.puppetArt = null;                                        // { front, back } cards; back = null → the front, mirrored
+
+/* ---------------- motion ---------------- */
+/* beats since the start, continuous: the song's beats when there are any, else a calm 100 BPM */
+J.puppetBeat = (beats, t) => {
+  if (!beats || beats.length < 2) return t * 100 / 60;
+  const n = beats.length, p0 = beats[1] - beats[0], p1 = beats[n - 1] - beats[n - 2];
+  if (t < beats[0]) return (t - beats[0]) / Math.max(0.1, p0);
+  if (t >= beats[n - 1]) return n - 1 + (t - beats[n - 1]) / Math.max(0.1, p1);
+  let lo = 0, hi = n - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (beats[m] <= t) lo = m; else hi = m; }
+  return lo + (t - beats[lo]) / Math.max(1e-3, beats[hi] - beats[lo]);
+};
+const ease = x => { x = J.clamp(x); return x * x * (3 - 2 * x); };
+const frac = b => b - Math.floor(b);
+/* pose: x (of the frame width), y (of the card height, up is negative), rot (degrees, around the hand), lean (degrees, around the
+   foot of the card), turn (degrees around the stick: 180 = the back) */
+const POSES = {
+  sway: (b, k) => ({ x: 0, y: -0.015 * k * Math.abs(Math.sin(Math.PI * b)), rot: 7 * k * Math.sin(Math.PI * b), lean: 0, turn: 0 }),
+  hop: (b, k) => { const f = frac(b), side = Math.floor(b) % 2 ? -1 : 1; return { x: 0, y: -0.15 * k * 4 * f * (1 - f), rot: 0, lean: 6 * k * side * Math.sin(Math.PI * f), turn: 0 }; },
+  flip: (b, k) => { const c = Math.floor(b / 4), f = b / 4 - c; return { x: 0, y: -0.05 * k * Math.sin(Math.PI * J.clamp(f * 4)), rot: 4 * k * Math.sin(Math.PI * b), lean: 0, turn: 180 * (c + ease(f * 4)) }; },
+  walk: (b, k) => {                                        // 7 beats across, 1 beat to turn round, and back
+    const c = Math.floor(b / 8), f = (b / 8 - c) * 8, dir = ((c % 2) + 2) % 2 ? -1 : 1, go = J.clamp(f / 7);
+    return { x: 0.1 * k * dir * (2 * go - 1), y: f < 7 ? -0.035 * k * Math.abs(Math.sin(Math.PI * b)) : 0, rot: 0, lean: f < 7 ? 5 * k * Math.sin(Math.PI * b) : 0, turn: 180 * (c + ease(f - 7)) };
+  },
+  bow: (b, k) => { const f = (b / 4 - Math.floor(b / 4)) * 4, d = f < 1 ? ease(f) : f < 2 ? 1 : 1 - ease(f - 2); return { x: 0, y: 0, rot: 2 * k * Math.sin(Math.PI * b / 2), lean: -24 * k * d, turn: 0 }; },
+};
+const lineAt = (lines, t) => { let r = -1; for (let i = 0; i < lines.length && lines[i].start <= t; i++) r = i; return r; };
+const autoMotion = (plan, i) => {                          // おまかせ: another motion for each line, never the same twice running
+  const L = ['sway', 'hop', 'flip', 'walk', 'bow'], s = plan.seed | 0;
+  let k = J.h(s, 9101) % L.length; for (let j = 0; j <= i; j++) k = (k + 1 + J.h(s, j, 9102) % (L.length - 1)) % L.length;
+  return L[k];
+};
+const sideOf = (P, i) => (P.pos === 'left' ? -1 : P.pos === 'center' ? 0 : P.pos === 'right' ? 1 : (i < 0 ? 0 : i) % 2 ? -1 : 1);
+const near0 = a => ((a + 180) % 360 + 360) % 360 - 180;
+const BLEND = 0.4, UP = 0.55;                              // seconds to glide into the next line's pose / to come up from below
+
+/* pose + how far the puppet has come up (0 = below the frame, 1 = in place) at time t, or null when it is not there */
+J.puppetPose = (plan, t) => {
+  const P = plan.puppet; if (!P) return null;
+  const lines = plan.lines || [], b = J.puppetBeat(plan.beats, t), i = lineAt(lines, t);
+  const poseOf = j => { const m = P.motion === 'auto' ? autoMotion(plan, Math.max(0, j)) : P.motion; return Object.assign({ side: sideOf(P, j) }, (POSES[m] || POSES.sway)(b, P.amount)); };
+  let pose = poseOf(i), up;
+  if (P.show === 'line') {                                 // on stage for each line only
+    if (i < 0 || lines[i].interlude) return null;
+    const a = lines[i].start, e = lines[i].visEnd != null ? lines[i].visEnd : lines[i].end, u = Math.min(UP, (e - a) * 0.3);
+    if (t >= e) return null;
+    up = Math.min((t - a) / u, (e - t) / u);
+  } else {
+    if (i > 0 && t - lines[i].start < BLEND) {
+      const q = poseOf(i - 1), k = ease((t - lines[i].start) / BLEND), r = {};
+      for (const n of Object.keys(pose)) r[n] = n === 'turn' ? near0(q.turn) + near0(pose.turn - q.turn) * k : q[n] + (pose[n] - q[n]) * k;
+      pose = r;
+    }
+    up = Math.min(t / UP, (plan.duration - t) / UP);
+  }
+  up = J.clamp(up);
+  pose.up = up >= 1 ? 1 : 1 + 2.2 * Math.pow(up - 1, 3) + 1.2 * Math.pow(up - 1, 2);   // a small overshoot, like a hand pushing it up
+  return pose;
+};
+
+/* ---------------- drawing ---------------- */
+J.drawPuppet = (ctx, plan, t, scale) => {
+  const A = J.puppetArt, P = plan.puppet;
+  if (!P || !P.on || !A || !A.front) return;
+  const pose = J.puppetPose(plan, t); if (!pose || pose.up <= 0) return;
+  const W = plan.W, H = plan.H, face = Math.cos(pose.turn * J.DEG), back = face < 0, C = back && A.back ? A.back : A.front;
+  // both faces share the height; a very wide picture is held inside the frame's width
+  const fit = c => Math.min(H * P.size / c.h, W * 0.9 * P.size / c.w), s = fit(C), cw = C.w * s, ch = C.h * s;
+  const stickLen = P.stick ? H * 0.11 : 0, foot = H - stickLen + (P.stick ? 0 : H * 0.01), hand = H * 1.12;
+  const room = Math.max(0, W / 2 - cw / 2 - W * 0.03), x = W / 2 + pose.side * Math.min(room, W * 0.29) + pose.x * W;
+  // a real card never gets thinner than its paper; an unpainted back shows the picture mirrored
+  const thin = Math.max(0.02, Math.abs(face)), sx = back && !A.back ? -thin : thin;
+  ctx.save();
+  ctx.setTransform(scale, 0, 0, scale, 0, 0); ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1; ctx.filter = 'none';
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  ctx.translate(x, hand + (1 - pose.up) * (ch + stickLen + H * 0.15)); ctx.rotate(pose.rot * J.DEG);
+  ctx.translate(0, foot - hand + pose.y * ch); ctx.rotate(pose.lean * J.DEG);
+  const put = (img, dx, dy, m = 0) => { ctx.save(); ctx.translate(dx, dy); ctx.scale(sx, 1); ctx.drawImage(img, -cw / 2 - m * s, -ch - m * s, cw + m * 2 * s, ch + m * 2 * s); ctx.restore(); };
+  ctx.globalAlpha = 0.34; put(C.shadow, H * 0.012, H * 0.014, C.sm); ctx.globalAlpha = 1;
+  if (P.stick) {                                           // a flat wooden stick glued behind the card
+    const sw = H * 0.017, top = -ch * 0.4, len = ch * 0.4 + H * 0.6, g = ctx.createLinearGradient(-sw / 2, 0, sw / 2, 0);
+    g.addColorStop(0, '#e6c48f'); g.addColorStop(0.55, '#d3a868'); g.addColorStop(1, '#a87a42');
+    ctx.fillStyle = g; ctx.fillRect(-sw / 2, top, sw, len);
+  }
+  put(C.card, 0, 0);
+  if (thin < 0.98) { ctx.globalAlpha = 0.3 * (1 - thin); put(C.shade, 0, 0); }   // darker as it turns away from the light
+  ctx.restore();
+};
+})();
+
+/* ============================================================
    JIZURA — audio: decode, energy envelope, onset, BPM & beat grid
    ============================================================ */
 (() => {
@@ -5695,6 +5894,16 @@ J.loadSong = async () => {
     if (!rec || !rec.data) return null;
     return new File([rec.data], rec.name || 'song', { type: rec.type || '' });
   } catch (e) { return null; }
+};
+/* pictures of the 紙人形, kept the same way (side: 'front' | 'back') */
+J.savePuppetFile = async (side, file) => {
+  try { const db = await IDB.open(), data = await file.arrayBuffer(); await new Promise((res, rej) => { const tx = db.transaction('files', 'readwrite'); tx.objectStore('files').put({ name: file.name, type: file.type, data }, 'puppet:' + side); tx.oncomplete = res; tx.onerror = () => rej(tx.error); }); return true; } catch (e) { return false; }
+};
+J.loadPuppetFile = async side => {
+  try { const db = await IDB.open(); const rec = await new Promise((res, rej) => { const tx = db.transaction('files', 'readonly'); const q = tx.objectStore('files').get('puppet:' + side); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); return rec && rec.data ? new File([rec.data], rec.name || 'picture', { type: rec.type || '' }) : null; } catch (e) { return null; }
+};
+J.forgetPuppetFile = async side => {
+  try { const db = await IDB.open(); await new Promise(res => { const tx = db.transaction('files', 'readwrite'); tx.objectStore('files').delete('puppet:' + side); tx.oncomplete = res; tx.onerror = res; }); } catch (e) {}
 };
 J.saveFontData = async (key, data) => {
   try { const db = await IDB.open(); await new Promise((res, rej) => { const tx = db.transaction('files', 'readwrite'); tx.objectStore('files').put({ data }, 'font:' + key); tx.oncomplete = res; tx.onerror = () => rej(tx.error); }); return true; } catch (e) { return false; }
@@ -6109,6 +6318,7 @@ J.AE_MAP = {
 J.planForAE = (plan, project, range) => {
   const clean = JSON.parse(JSON.stringify(plan, (k, v) => (k === 'energy' || k === 'buffer' || k === 'peaks' ? undefined : v)));
   clean.version = 2;
+  delete clean.puppet;                                     // 紙人形 is drawn in the browser only
   clean.width = J.outputSize(project)[0]; clean.height = J.outputSize(project)[1];
   clean.extra = project.extra === true; clean.wa = project.wa !== false;
   if (J.setOn) for (const s of J.SET_ORDER) clean[s] = J.setOn(project, s);
@@ -59446,6 +59656,7 @@ function mergeProject(p) {
   for (const [g, on] of Object.entries((p && p.locks && p.locks.tech) || {})) if (on === true && /^[\w-]+$/.test(g)) o.locks.tech[g] = true;
   for (const [k, on] of Object.entries((p && p.locks && p.locks.params) || {})) if (on === true && /^[\w-]+$/.test(k)) o.locks.params[k] = true;
   delete o.appVersion;
+  o.puppet = p && p.puppet ? J.cleanPuppet(p.puppet) : null;
   // project files are untrusted: colours must be colours, font keys plain keys (they end up in the page's HTML / CSS)
   o.colors = { enabled: !!(p && p.colors && p.colors.enabled) };
   for (const [k, v] of Object.entries((p && p.colors) || {})) {
@@ -59650,6 +59861,79 @@ function drawRefMedia(ctx, cw, ch) {
   ctx.globalAlpha = REF.opacity;
   try { ctx.drawImage(REF.el, (cw - dw) / 2, (ch - dh) / 2, dw, dh); } catch (e) {}
   ctx.restore();
+}
+
+/* ---------------- 紙偶: a picture played like a paper puppet (src/09b_puppet.js) ---------------- */
+const PUP = { front: null, back: null, seq: { front: 0, back: 0 } };       // the chosen pictures: { img, w, h, name }
+const PUP_OPT = {
+  motion: [['auto', '自動（每行變化）'], ['sway', '輕輕搖擺'], ['hop', '蹦蹦跳跳'], ['flip', '翻面'], ['walk', '走來走去'], ['bow', '鞠躬']],
+  pos: [['left', '左側'], ['center', '正中'], ['right', '右側'], ['alt', '每行左右交替']],
+  show: [['always', '一直顯示'], ['line', '隨每行進出']],
+  layer: [['front', '在文字前面'], ['back', '在文字後面']],
+};
+function buildPuppetUI() {
+  const sel = (k, label) => `<label class="field">${label}<select data-pup="${k}">${PUP_OPT[k].map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select></label>`;
+  const rng = (k, label, a, b) => `<label class="field">${label}<input type="range" data-pup="${k}" min="${a}" max="${b}" step="5"></label>`;
+  const chk = (k, label, note) => `<label class="check"><input type="checkbox" data-pup="${k}"><span>${label}${note ? `<small>${note}</small>` : ''}</span></label>`;
+  const file = (side, label) => `<div class="row"><label class="file small">${label}<input type="file" accept="image/*" data-pup-file="${side}"></label><span class="pup-name muted mono" data-pup-name="${side}"></span><button type="button" class="ghost small" data-pup-clear="${side}" aria-label="移除紙偶圖片">✕</button></div>`;
+  document.querySelectorAll('.pup-host').forEach(h => {
+    h.innerHTML = `<h3>紙偶</h3>${file('front', '選擇要動的圖片')}<div class="pup-opts" hidden>${file('back', '背面圖片（可省略）')}`
+      + chk('on', '顯示紙偶')
+      + `<div class="fields">${sel('motion', '紙偶動作')}${sel('pos', '站立位置')}${sel('show', '出場方式')}${sel('layer', '與文字的前後')}${rng('size', '紙偶大小', 20, 100)}${rng('amount', '紙偶動作強度', 20, 160)}</div>`
+      + chk('cut', '自動去除單色背景', '適合白色等單色背景。背景雜亂的照片請先去背並存成 PNG')
+      + chk('outline', '加上白色紙邊') + chk('stick', '加上棒子')
+      + `</div><p class="note">人物、動物、物品等任何圖片都能像紙偶一樣動起來，也會寫入匯出的影片。圖片只在此瀏覽器中使用。</p>`;
+  });
+}
+function syncPuppet() {
+  const P = J.cleanPuppet(S.project.puppet), has = !!PUP.front;
+  document.querySelectorAll('.pup-opts').forEach(el => { el.hidden = !has; });
+  document.querySelectorAll('[data-pup-name]').forEach(el => { const f = PUP[el.dataset.pupName]; el.textContent = f ? f.name : ''; el.title = el.textContent; });
+  document.querySelectorAll('[data-pup-clear]').forEach(el => { el.hidden = !PUP[el.dataset.pupClear]; });
+  document.querySelectorAll('[data-pup]').forEach(el => { const v = P[el.dataset.pup]; if (el.type === 'checkbox') el.checked = v; else el.value = el.type === 'range' ? String(Math.round(v * 100)) : v; });
+}
+/* → what happened to the front picture's background ('cut' | 'alpha' | 'busy' | 'as-is'), or null without a usable picture */
+function buildPuppetArt() {
+  const P = J.cleanPuppet(S.project.puppet), card = f => (f ? J.makePuppetCard(f.img, f.w, f.h, P) : null), front = card(PUP.front);
+  J.puppetArt = front ? { front, back: card(PUP.back) } : null;
+  S.need = true;
+  return front ? front.how : null;
+}
+function setPuppet(k, v) {
+  S.project.puppet = J.cleanPuppet(Object.assign({}, S.project.puppet, { [k]: v }));
+  if (k === 'cut' || k === 'outline') buildPuppetArt();
+  S.plan.puppet = S.project.puppet.on ? S.project.puppet : null;           // nothing else in the plan depends on it
+  syncPuppet(); S.need = true; autosave();
+}
+async function loadPuppetFile(side, f, restored) {
+  if (!f || S.exporting) return;
+  const my = ++PUP.seq[side], url = URL.createObjectURL(f), img = new Image();
+  const ok = await new Promise(r => { img.onload = () => r(img.naturalWidth > 0); img.onerror = () => r(false); img.src = url; });
+  if (my !== PUP.seq[side]) { URL.revokeObjectURL(url); return; }
+  const was = PUP[side];
+  if (ok) PUP[side] = { img, w: img.naturalWidth, h: img.naturalHeight, name: f.name || '' };
+  const how = ok ? buildPuppetArt() : null;
+  URL.revokeObjectURL(url);
+  if (!how || (side === 'back' && !J.puppetArt.back)) { PUP[side] = was; buildPuppetArt(); syncPuppet(); if (!restored) toast('無法載入這張圖片，請改用 PNG 或 JPG'); return; }
+  if (restored) { syncPuppet(); return; }
+  setPuppet('on', true);
+  const kept = await J.savePuppetFile(side, f);
+  toast(how === 'busy' && side === 'front' ? '無法去除背景，將以方形紙片移動' : kept ? '已加入紙偶圖片' : '已加入紙偶圖片（此瀏覽器無法保存，下次開啟請重新選擇）');
+}
+function clearPuppet(side) {
+  for (const s of side === 'front' ? ['front', 'back'] : ['back']) { PUP.seq[s]++; PUP[s] = null; J.forgetPuppetFile(s); }
+  buildPuppetArt(); syncPuppet();
+}
+/* the pictures used last time come back after a reload, like the song */
+async function restorePuppet() {
+  if (!S.project.puppet || PUP.front) return;
+  for (const side of ['front', 'back']) { const f = await J.loadPuppetFile(side); if (f && !PUP[side]) await loadPuppetFile(side, f, true); }
+}
+function bindPuppet() {
+  buildPuppetUI(); syncPuppet();
+  document.querySelectorAll('[data-pup-file]').forEach(el => el.addEventListener('change', () => { const f = el.files && el.files[0]; loadPuppetFile(el.dataset.pupFile, f); el.value = ''; }));
+  document.querySelectorAll('[data-pup-clear]').forEach(el => el.addEventListener('click', () => { if (!S.exporting) clearPuppet(el.dataset.pupClear); }));
+  document.querySelectorAll('[data-pup]').forEach(el => el.addEventListener(el.type === 'range' ? 'input' : 'change', () => setPuppet(el.dataset.pup, el.type === 'checkbox' ? el.checked : el.type === 'range' ? +el.value / 100 : el.value)));
 }
 
 // preview only: dotted outline of the centre that 中央を空ける keeps free (never in exports)
@@ -60431,7 +60715,7 @@ async function resetAll() {
   audioSeq++;                                  // a song still being analysed must not come back after the reset
   S.project = mergeProject(null); S.project.lyrics = '';
   S.audio = null; if ($('audioFile')) $('audioFile').value = '';
-  clearRefMedia(true);
+  clearRefMedia(true); clearPuppet('front');
   if (J.forgetSong) await J.forgetSong();
   $('audioName').textContent = audioNameDefault;
   ED.undo = []; ED.redo = []; H.list = []; H.i = -1; lyricBase = null; S.selLines.clear(); S.lastSelLine = -1;
@@ -61325,6 +61609,7 @@ function updateTap() {
 
 /* ---------------- sync all inputs from project ---------------- */
 function syncUI() {
+  syncPuppet();
   $('songTitle').value = S.project.title || ''; $('songArtist').value = S.project.artist || '';
   $('lyrics').value = S.project.lyrics;
   $('bpm').value = S.project.timing.bpm > 0 ? S.project.timing.bpm : '';
@@ -61659,6 +61944,7 @@ function bind() {
   });
   window.addEventListener('resize', () => { sizeViewport(); drawTimeline(); });
   if (window.ResizeObserver) new ResizeObserver(() => { sizeViewport(); drawTimeline(); }).observe($('viewport'));
+  bindPuppet();
   bindFollow();
   bindDrop();
 }
@@ -61687,7 +61973,7 @@ async function openProjectFile(f) {
     S.project = np;
     // another project: undo and 前の案 / 次の案 belonged to the old one
     ED.undo = []; ED.redo = []; H.list = []; H.i = -1; lyricBase = null; S.selLines.clear(); S.lastSelLine = -1;
-    syncUI(); replan(); restoreFonts(); commit(); updateEditBtns(); flushSave();
+    syncUI(); replan(); restoreFonts(); restorePuppet(); commit(); updateEditBtns(); flushSave();
   }
   catch (err) { showMsg('無法開啟專案'); setTimeout(() => showMsg(null), 2500); }
 }
@@ -61808,7 +62094,7 @@ async function restoreFonts() {
 function boot() {
   S.project = loadLocal();
   bind(); initVolume(); syncUI(); syncLoopBtn(); replan();
-  restoreFonts();
+  restoreFonts(); restorePuppet();
   // first visit on a phone: スマホ mode
   let mode = window.matchMedia && window.matchMedia('(max-width: 760px)').matches ? 'mobile' : 'easy';
   try { mode = localStorage.getItem('jizura.mode') || mode; } catch (e) {}

@@ -397,6 +397,12 @@ button.small.primary { padding: 4px 12px; }
 .ref-box .ref-mode { width: auto; padding: 3px 6px; font-size: 12px; }
 .ref-box .ref-alpha { width: 72px; }
 
+.pup-host .pup-name { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
+.pup-host .row { gap: 6px; margin-bottom: 8px; }
+.pup-host .pup-opts .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 10px; }
+.pup-host .field input[type=range] { width: 100%; accent-color: var(--amber); }
+.pup-host .note { margin-bottom: 0; }
+
 /* ================= スマホ mode (#app.is-mobile) =================
    one column: sticky header with おまかせ, the preview right under it, then folding sections */
 .omk-top, .menu-btn { display: none; }
