@@ -392,6 +392,7 @@ J.AE_MAP = {
 J.planForAE = (plan, project, range) => {
   const clean = JSON.parse(JSON.stringify(plan, (k, v) => (k === 'energy' || k === 'buffer' || k === 'peaks' ? undefined : v)));
   clean.version = 2;
+  delete clean.puppet;                                     // 紙人形 is drawn in the browser only
   clean.width = J.outputSize(project)[0]; clean.height = J.outputSize(project)[1];
   clean.extra = project.extra === true; clean.wa = project.wa !== false;
   if (J.setOn) for (const s of J.SET_ORDER) clean[s] = J.setOn(project, s);

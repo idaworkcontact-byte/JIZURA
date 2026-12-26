@@ -135,6 +135,7 @@ function mergeProject(p) {
   for (const [g, on] of Object.entries((p && p.locks && p.locks.tech) || {})) if (on === true && /^[\w-]+$/.test(g)) o.locks.tech[g] = true;
   for (const [k, on] of Object.entries((p && p.locks && p.locks.params) || {})) if (on === true && /^[\w-]+$/.test(k)) o.locks.params[k] = true;
   delete o.appVersion;
+  o.puppet = p && p.puppet ? J.cleanPuppet(p.puppet) : null;
   // project files are untrusted: colours must be colours, font keys plain keys (they end up in the page's HTML / CSS)
   o.colors = { enabled: !!(p && p.colors && p.colors.enabled) };
   for (const [k, v] of Object.entries((p && p.colors) || {})) {
@@ -339,6 +340,79 @@ function drawRefMedia(ctx, cw, ch) {
   ctx.globalAlpha = REF.opacity;
   try { ctx.drawImage(REF.el, (cw - dw) / 2, (ch - dh) / 2, dw, dh); } catch (e) {}
   ctx.restore();
+}
+
+/* ---------------- 紙人形（ペープサート）: a picture played like a paper puppet (src/09b_puppet.js) ---------------- */
+const PUP = { front: null, back: null, seq: { front: 0, back: 0 } };       // the chosen pictures: { img, w, h, name }
+const PUP_OPT = {
+  motion: [['auto', 'おまかせ（行ごとに変わる）'], ['sway', 'ゆらゆら揺れる'], ['hop', 'ぴょんぴょん跳ねる'], ['flip', 'くるっと裏返る'], ['walk', 'とことこ歩く'], ['bow', 'ぺこりとおじぎ']],
+  pos: [['left', '左側'], ['center', '真ん中'], ['right', '右側'], ['alt', '行ごとに左右交互']],
+  show: [['always', 'ずっと出しておく'], ['line', '行ごとに出し入れする']],
+  layer: [['front', '文字の手前'], ['back', '文字の後ろ']],
+};
+function buildPuppetUI() {
+  const sel = (k, label) => `<label class="field">${label}<select data-pup="${k}">${PUP_OPT[k].map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select></label>`;
+  const rng = (k, label, a, b) => `<label class="field">${label}<input type="range" data-pup="${k}" min="${a}" max="${b}" step="5"></label>`;
+  const chk = (k, label, note) => `<label class="check"><input type="checkbox" data-pup="${k}"><span>${label}${note ? `<small>${note}</small>` : ''}</span></label>`;
+  const file = (side, label) => `<div class="row"><label class="file small">${label}<input type="file" accept="image/*" data-pup-file="${side}"></label><span class="pup-name muted mono" data-pup-name="${side}"></span><button type="button" class="ghost small" data-pup-clear="${side}" aria-label="紙人形の画像を消す">✕</button></div>`;
+  document.querySelectorAll('.pup-host').forEach(h => {
+    h.innerHTML = `<h3>紙人形（ペープサート）</h3>${file('front', '動かす画像を選ぶ')}<div class="pup-opts" hidden>${file('back', '裏面の画像（なくてもOK）')}`
+      + chk('on', '紙人形を表示する')
+      + `<div class="fields">${sel('motion', '人形の動き')}${sel('pos', '立つ位置')}${sel('show', '出し方')}${sel('layer', '文字との重なり')}${rng('size', '人形の大きさ', 20, 100)}${rng('amount', '人形の動きの強さ', 20, 160)}</div>`
+      + chk('cut', '無地の背景を自動で消す', '白など1色の背景に向いています。背景に物が写った写真は、先に背景を切り抜いた PNG を使ってください')
+      + chk('outline', '紙の白いふちを付ける') + chk('stick', '棒を付ける')
+      + `</div><p class="note">人・動物・物など、どんな画像でも紙人形のように動かします。書き出す動画にも入ります。画像はこのブラウザの中だけで使われます。</p>`;
+  });
+}
+function syncPuppet() {
+  const P = J.cleanPuppet(S.project.puppet), has = !!PUP.front;
+  document.querySelectorAll('.pup-opts').forEach(el => { el.hidden = !has; });
+  document.querySelectorAll('[data-pup-name]').forEach(el => { const f = PUP[el.dataset.pupName]; el.textContent = f ? f.name : ''; el.title = el.textContent; });
+  document.querySelectorAll('[data-pup-clear]').forEach(el => { el.hidden = !PUP[el.dataset.pupClear]; });
+  document.querySelectorAll('[data-pup]').forEach(el => { const v = P[el.dataset.pup]; if (el.type === 'checkbox') el.checked = v; else el.value = el.type === 'range' ? String(Math.round(v * 100)) : v; });
+}
+/* → what happened to the front picture's background ('cut' | 'alpha' | 'busy' | 'as-is'), or null without a usable picture */
+function buildPuppetArt() {
+  const P = J.cleanPuppet(S.project.puppet), card = f => (f ? J.makePuppetCard(f.img, f.w, f.h, P) : null), front = card(PUP.front);
+  J.puppetArt = front ? { front, back: card(PUP.back) } : null;
+  S.need = true;
+  return front ? front.how : null;
+}
+function setPuppet(k, v) {
+  S.project.puppet = J.cleanPuppet(Object.assign({}, S.project.puppet, { [k]: v }));
+  if (k === 'cut' || k === 'outline') buildPuppetArt();
+  S.plan.puppet = S.project.puppet.on ? S.project.puppet : null;           // nothing else in the plan depends on it
+  syncPuppet(); S.need = true; autosave();
+}
+async function loadPuppetFile(side, f, restored) {
+  if (!f || S.exporting) return;
+  const my = ++PUP.seq[side], url = URL.createObjectURL(f), img = new Image();
+  const ok = await new Promise(r => { img.onload = () => r(img.naturalWidth > 0); img.onerror = () => r(false); img.src = url; });
+  if (my !== PUP.seq[side]) { URL.revokeObjectURL(url); return; }
+  const was = PUP[side];
+  if (ok) PUP[side] = { img, w: img.naturalWidth, h: img.naturalHeight, name: f.name || '' };
+  const how = ok ? buildPuppetArt() : null;
+  URL.revokeObjectURL(url);
+  if (!how || (side === 'back' && !J.puppetArt.back)) { PUP[side] = was; buildPuppetArt(); syncPuppet(); if (!restored) toast('この画像は読み込めませんでした。PNG か JPG で試してください'); return; }
+  if (restored) { syncPuppet(); return; }
+  setPuppet('on', true);
+  const kept = await J.savePuppetFile(side, f);
+  toast(how === 'busy' && side === 'front' ? '背景を消せなかったので、四角い紙のまま動かします' : kept ? '紙人形に画像を入れました' : '紙人形に画像を入れました（このブラウザには保存できないので、次に開いたときは選び直してください）');
+}
+function clearPuppet(side) {
+  for (const s of side === 'front' ? ['front', 'back'] : ['back']) { PUP.seq[s]++; PUP[s] = null; J.forgetPuppetFile(s); }
+  buildPuppetArt(); syncPuppet();
+}
+/* the pictures used last time come back after a reload, like the song */
+async function restorePuppet() {
+  if (!S.project.puppet || PUP.front) return;
+  for (const side of ['front', 'back']) { const f = await J.loadPuppetFile(side); if (f && !PUP[side]) await loadPuppetFile(side, f, true); }
+}
+function bindPuppet() {
+  buildPuppetUI(); syncPuppet();
+  document.querySelectorAll('[data-pup-file]').forEach(el => el.addEventListener('change', () => { const f = el.files && el.files[0]; loadPuppetFile(el.dataset.pupFile, f); el.value = ''; }));
+  document.querySelectorAll('[data-pup-clear]').forEach(el => el.addEventListener('click', () => { if (!S.exporting) clearPuppet(el.dataset.pupClear); }));
+  document.querySelectorAll('[data-pup]').forEach(el => el.addEventListener(el.type === 'range' ? 'input' : 'change', () => setPuppet(el.dataset.pup, el.type === 'checkbox' ? el.checked : el.type === 'range' ? +el.value / 100 : el.value)));
 }
 
 // preview only: dotted outline of the centre that 中央を空ける keeps free (never in exports)
@@ -1120,7 +1194,7 @@ async function resetAll() {
   audioSeq++;                                  // a song still being analysed must not come back after the reset
   S.project = mergeProject(null); S.project.lyrics = '';
   S.audio = null; if ($('audioFile')) $('audioFile').value = '';
-  clearRefMedia(true);
+  clearRefMedia(true); clearPuppet('front');
   if (J.forgetSong) await J.forgetSong();
   $('audioName').textContent = audioNameDefault;
   ED.undo = []; ED.redo = []; H.list = []; H.i = -1; lyricBase = null; S.selLines.clear(); S.lastSelLine = -1;
@@ -2014,6 +2088,7 @@ function updateTap() {
 
 /* ---------------- sync all inputs from project ---------------- */
 function syncUI() {
+  syncPuppet();
   $('songTitle').value = S.project.title || ''; $('songArtist').value = S.project.artist || '';
   $('lyrics').value = S.project.lyrics;
   $('bpm').value = S.project.timing.bpm > 0 ? S.project.timing.bpm : '';
@@ -2348,6 +2423,7 @@ function bind() {
   });
   window.addEventListener('resize', () => { sizeViewport(); drawTimeline(); });
   if (window.ResizeObserver) new ResizeObserver(() => { sizeViewport(); drawTimeline(); }).observe($('viewport'));
+  bindPuppet();
   bindFollow();
   bindDrop();
 }
@@ -2376,7 +2452,7 @@ async function openProjectFile(f) {
     S.project = np;
     // another project: undo and 前の案 / 次の案 belonged to the old one
     ED.undo = []; ED.redo = []; H.list = []; H.i = -1; lyricBase = null; S.selLines.clear(); S.lastSelLine = -1;
-    syncUI(); replan(); restoreFonts(); commit(); updateEditBtns(); flushSave();
+    syncUI(); replan(); restoreFonts(); restorePuppet(); commit(); updateEditBtns(); flushSave();
   }
   catch (err) { showMsg('プロジェクトを読み込めませんでした'); setTimeout(() => showMsg(null), 2500); }
 }
@@ -2497,7 +2573,7 @@ async function restoreFonts() {
 function boot() {
   S.project = loadLocal();
   bind(); initVolume(); syncUI(); syncLoopBtn(); replan();
-  restoreFonts();
+  restoreFonts(); restorePuppet();
   // first visit on a phone: スマホ mode
   let mode = window.matchMedia && window.matchMedia('(max-width: 760px)').matches ? 'mobile' : 'easy';
   try { mode = localStorage.getItem('jizura.mode') || mode; } catch (e) {}
