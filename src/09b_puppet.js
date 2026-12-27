@@ -8,18 +8,19 @@
 const TAU = Math.PI * 2;
 const mk = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 
-J.PUPPET_MOTIONS = ['auto', 'sway', 'hop', 'flip', 'walk', 'bow'];
+J.PUPPET_MOTIONS = ['auto', 'sway', 'hop', 'flip', 'walk', 'bow', 'still'];
 J.PUPPET_POS = ['left', 'center', 'right', 'alt'];
-J.defaultPuppet = () => ({ on: true, motion: 'auto', pos: 'right', show: 'always', layer: 'front', size: 0.7, amount: 1, cut: true, outline: true, stick: true });
+J.defaultPuppet = () => ({ on: true, motion: 'auto', pos: 'right', show: 'always', layer: 'front', size: 0.7, amount: 1, cut: true, fine: true, outline: true, stick: true, from: 0, to: 0 });
 /* project files are untrusted: only known values, numbers inside their range */
 J.cleanPuppet = p => {
   const o = J.defaultPuppet(); if (!p || typeof p !== 'object') return o;
   const num = (v, a, b, d) => (v != null && Number.isFinite(+v) ? J.clamp(+v, a, b) : d);
-  for (const k of ['on', 'cut', 'outline', 'stick']) if (typeof p[k] === 'boolean') o[k] = p[k];
+  for (const k of ['on', 'cut', 'fine', 'outline', 'stick']) if (typeof p[k] === 'boolean') o[k] = p[k];
   if (J.PUPPET_MOTIONS.includes(p.motion)) o.motion = p.motion;
   if (J.PUPPET_POS.includes(p.pos)) o.pos = p.pos;
   if (p.show === 'line') o.show = 'line';
   if (p.layer === 'back') o.layer = 'back';
+  o.from = num(p.from, 0, 60, 0); o.to = num(p.to, 0, 60, 0);     // the part of a video to use, seconds (to 0 = its end)
   o.size = num(p.size, 0.2, 1, o.size); o.amount = num(p.amount, 0.2, 1.6, o.amount);
   return o;
 };
@@ -45,7 +46,8 @@ J.clearPlainBackground = (data, w, h) => {
   const R = best[0] / best[3], G = best[1] / best[3], B = best[2] / best[3];
   const dist = i => Math.hypot(data[i * 4] - R, data[i * 4 + 1] - G, data[i * 4 + 2] - B);
   const TOL = 42;
-  let near = 0; for (const i of edge) if (dist(i) < TOL) near++;
+  // really one flat colour: a wall or a ceiling in a photo shades off too much to pass
+  let near = 0; for (const i of edge) if (dist(i) < 18) near++;
   if (near < edge.length * 0.6) return 'busy';
   const gone = new Uint8Array(n), stack = new Int32Array(n); let sp = 0, count = 0;
   const push = i => { if (!gone[i] && dist(i) < TOL) { gone[i] = 1; count++; stack[sp++] = i; } };
@@ -78,6 +80,10 @@ J.makePuppetCard = (img, iw, ih, opt = {}) => {
   if (x1 < x0) return null;                                // an empty picture
   const w = x1 - x0 + 1, h = y1 - y0 + 1, rim = opt.outline === false ? 0 : Math.max(3, Math.max(w, h) * 0.018), pad = Math.ceil(rim) + 2;
   const base = mk(w + pad * 2, h + pad * 2); base.getContext('2d').drawImage(src, x0, y0, w, h, pad, pad, w, h);
+  return Object.assign(finish(base, rim), { how });
+};
+/* the paper rim, the outline used for shading and the soft shadow around a cut-out picture */
+const finish = (base, rim) => {
   let card = base;
   if (rim) {                                               // the white paper left around the picture
     card = mk(base.width, base.height); const cx = card.getContext('2d'), paper = tinted(base, '#fbf8f1');
@@ -89,7 +95,27 @@ J.makePuppetCard = (img, iw, ih, opt = {}) => {
   const q = 0.25, m = 16, shadow = mk(card.width * q + m * 2, card.height * q + m * 2), hx = shadow.getContext('2d');
   hx.shadowColor = '#000000'; hx.shadowBlur = 9; hx.shadowOffsetX = 4000;
   hx.drawImage(shade, m - 4000, m, card.width * q, card.height * q);
-  return { card, shade, shadow, sm: m / q, w: card.width, h: card.height, how };
+  return { card, shade, shadow, sm: m / q, w: card.width, h: card.height };
+};
+/* a cut-out video (J.cutVideo): one card per drawing, made when it is first shown; the last few are kept */
+J.makePuppetClip = (clip, opt = {}) => {
+  // the part that is used (seconds); the card is as large as the figure gets within it
+  const all = clip.frames.length, i0 = Math.min(all - 1, Math.round((opt.from || 0) * clip.fps)), i1 = Math.max(i0 + 1, Math.min(all, Math.round((opt.to || 1e3) * clip.fps)));
+  let use = clip.frames.slice(i0, i1); if (!use.some(Boolean)) use = clip.frames;
+  let half = 1, y0 = Infinity, y1 = 1;
+  for (const f of use) if (f) { half = Math.max(half, -f.x, f.x + f.w); y0 = Math.min(y0, f.y); y1 = Math.max(y1, f.y + f.h); }
+  const k = Math.min(1, 1100 / Math.max(half * 2, y1 - y0)), w = half * 2 * k, h = (y1 - y0) * k;
+  const rim = opt.outline === false ? 0 : Math.max(3, Math.max(w, h) * 0.014), pad = Math.ceil(rim) + 2, W = Math.round(w + pad * 2), H = Math.round(h + pad * 2), kept = new Map(), n = use.length;
+  const at = t => {
+    let i = Math.floor(Math.max(0, t) * clip.fps + 1e-4) % n;
+    for (let j = 0; j < n && !use[i]; j++) i = (i + n - 1) % n;      // nobody found in this one: hold the drawing before it
+    if (!kept.has(i)) {
+      const f = use[i], base = mk(W, H), x = base.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(f.img, pad + (f.x + half) * k, pad + (f.y - y0) * k, f.w * k, f.h * k);
+      kept.set(i, finish(base, rim)); if (kept.size > 12) kept.delete(kept.keys().next().value);
+    }
+    return kept.get(i);
+  };
+  return { at, w: W, h: H, how: 'clip' };
 };
 J.puppetArt = null;                                        // { front, back } cards; back = null → the front, mirrored
 
@@ -108,6 +134,7 @@ const frac = b => b - Math.floor(b);
 /* pose: x (of the frame width), y (of the card height, up is negative), rot (degrees, around the hand), lean (degrees, around the
    foot of the card), turn (degrees around the stick: 180 = the back) */
 const POSES = {
+  still: () => ({ x: 0, y: 0, rot: 0, lean: 0, turn: 0 }),
   sway: (b, k) => ({ x: 0, y: -0.015 * k * Math.abs(Math.sin(Math.PI * b)), rot: 7 * k * Math.sin(Math.PI * b), lean: 0, turn: 0 }),
   hop: (b, k) => { const f = frac(b), side = Math.floor(b) % 2 ? -1 : 1; return { x: 0, y: -0.15 * k * 4 * f * (1 - f), rot: 0, lean: 6 * k * side * Math.sin(Math.PI * f), turn: 0 }; },
   flip: (b, k) => { const c = Math.floor(b / 4), f = b / 4 - c; return { x: 0, y: -0.05 * k * Math.sin(Math.PI * J.clamp(f * 4)), rot: 4 * k * Math.sin(Math.PI * b), lean: 0, turn: 180 * (c + ease(f * 4)) }; },
@@ -156,7 +183,7 @@ J.drawPuppet = (ctx, plan, t, scale) => {
   const A = J.puppetArt, P = plan.puppet;
   if (!P || !P.on || !A || !A.front) return;
   const pose = J.puppetPose(plan, t); if (!pose || pose.up <= 0) return;
-  const W = plan.W, H = plan.H, face = Math.cos(pose.turn * J.DEG), back = face < 0, C = back && A.back ? A.back : A.front;
+  const W = plan.W, H = plan.H, face = Math.cos(pose.turn * J.DEG), back = face < 0, side = back && A.back ? A.back : A.front, C = side.at ? side.at(t) : side;
   // both faces share the height; a very wide picture is held inside the frame's width
   const fit = c => Math.min(H * P.size / c.h, W * 0.9 * P.size / c.w), s = fit(C), cw = C.w * s, ch = C.h * s;
   const stickLen = P.stick ? H * 0.11 : 0, foot = H - stickLen + (P.stick ? 0 : H * 0.01), hand = H * 1.12;

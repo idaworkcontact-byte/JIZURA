@@ -344,9 +344,9 @@ function drawRefMedia(ctx, cw, ch) {
 }
 
 /* ---------------- 紙人形（ペープサート）: a picture played like a paper puppet (src/09b_puppet.js) ---------------- */
-const PUP = { front: null, back: null, seq: { front: 0, back: 0 } };       // the chosen pictures: { img, w, h, name }
+const PUP = { front: null, back: null, seq: { front: 0, back: 0 } };       // what was chosen: { file, name } + { img, w, h, cut? } or { clip }
 const PUP_OPT = {
-  motion: [['auto', 'おまかせ（行ごとに変わる）'], ['sway', 'ゆらゆら揺れる'], ['hop', 'ぴょんぴょん跳ねる'], ['flip', 'くるっと裏返る'], ['walk', 'とことこ歩く'], ['bow', 'ぺこりとおじぎ']],
+  motion: [['auto', 'おまかせ（行ごとに変わる）'], ['sway', 'ゆらゆら揺れる'], ['hop', 'ぴょんぴょん跳ねる'], ['flip', 'くるっと裏返る'], ['walk', 'とことこ歩く'], ['bow', 'ぺこりとおじぎ'], ['still', '動かさない（動画の動きだけ）']],
   pos: [['left', '左側'], ['center', '真ん中'], ['right', '右側'], ['alt', '行ごとに左右交互']],
   show: [['always', 'ずっと出しておく'], ['line', '行ごとに出し入れする']],
   layer: [['front', '文字の手前'], ['back', '文字の後ろ']],
@@ -354,66 +354,202 @@ const PUP_OPT = {
 function buildPuppetUI() {
   const sel = (k, label) => `<label class="field">${label}<select data-pup="${k}">${PUP_OPT[k].map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select></label>`;
   const rng = (k, label, a, b) => `<label class="field">${label}<input type="range" data-pup="${k}" min="${a}" max="${b}" step="5"></label>`;
+  const sec = (k, label) => `<label class="field">${label}<input type="number" data-pup="${k}" min="0" max="${J.MATTE_SEC}" step="0.1"></label>`;
   const chk = (k, label, note) => `<label class="check"><input type="checkbox" data-pup="${k}"><span>${label}${note ? `<small>${note}</small>` : ''}</span></label>`;
-  const file = (side, label) => `<div class="row"><label class="file small">${label}<input type="file" accept="image/*" data-pup-file="${side}"></label><span class="pup-name muted mono" data-pup-name="${side}"></span><button type="button" class="ghost small" data-pup-clear="${side}" aria-label="紙人形の画像を消す">✕</button></div>`;
+  const file = (side, label) => `<div class="row"><label class="file small">${label}<input type="file" accept="${side === 'front' ? 'image/*,video/*' : 'image/*'}" data-pup-file="${side}"></label><span class="pup-name muted mono" data-pup-name="${side}"></span><button type="button" class="ghost small" data-pup-clear="${side}" aria-label="紙人形の画像を消す">✕</button></div>`;
   document.querySelectorAll('.pup-host').forEach(h => {
-    h.innerHTML = `<h3>紙人形（ペープサート）</h3>${file('front', '動かす画像を選ぶ')}<div class="pup-opts" hidden>${file('back', '裏面の画像（なくてもOK）')}`
+    h.innerHTML = `<h3>紙人形（ペープサート）</h3>${file('front', '動かす画像・動画を選ぶ')}<div class="pup-busy" hidden><div class="progress"><i></i></div><div class="row"><span class="muted mono"></span><button type="button" class="ghost small" data-pup-stop>切り抜きを中止</button></div></div><div class="pup-opts" hidden>${file('back', '裏面の画像（なくてもOK）')}`
       + chk('on', '紙人形を表示する')
       + `<div class="fields">${sel('motion', '人形の動き')}${sel('pos', '立つ位置')}${sel('show', '出し方')}${sel('layer', '文字との重なり')}${rng('size', '人形の大きさ', 20, 100)}${rng('amount', '人形の動きの強さ', 20, 160)}</div>`
-      + chk('cut', '無地の背景を自動で消す', '白など1色の背景に向いています。背景に物が写った写真は、先に背景を切り抜いた PNG を使ってください')
+      + `<div class="fields pup-clip" hidden>${sec('from', '動画のここから（秒）')}${sec('to', '動画のここまで（秒）')}</div>`
+      + chk('cut', '背景を自動で消す', '1色の背景はそのまま消し、物が写った写真は人だけを切り抜きます。動画はいつも人だけを切り抜きます')
+      + `<div class="pup-fine" hidden>${chk('fine', 'きれいに切り抜く（時間がかかります）', '手足や輪郭まで、ていねいに切り抜きます。初めて使うときは約90MBを読み込みます')}</div>`
       + chk('outline', '紙の白いふちを付ける') + chk('stick', '棒を付ける')
-      + `</div><p class="note">人・動物・物など、どんな画像でも紙人形のように動かします。書き出す動画にも入ります。画像はこのブラウザの中だけで使われます。</p>`;
+      + `</div><p class="note">人・動物・物など、どんな画像でも紙人形のように動かします。動画は最初の20秒から、選んだ人や物だけを切り抜きます（音は使いません）。初めて切り抜くときは約38MBを読み込みます。画像も動画もこのブラウザの中だけで使われます。</p>`;
   });
 }
 function syncPuppet() {
   const P = J.cleanPuppet(S.project.puppet), has = !!PUP.front;
   document.querySelectorAll('.pup-opts').forEach(el => { el.hidden = !has; });
+  const clip = has && PUP.front.clip; document.querySelectorAll('.pup-clip').forEach(el => { el.hidden = !clip; });
+  if (clip && !(P.to > 0)) P.to = clip.frames.length / clip.fps;
   document.querySelectorAll('[data-pup-name]').forEach(el => { const f = PUP[el.dataset.pupName]; el.textContent = f ? f.name : ''; el.title = el.textContent; });
   document.querySelectorAll('[data-pup-clear]').forEach(el => { el.hidden = !PUP[el.dataset.pupClear]; });
-  document.querySelectorAll('[data-pup]').forEach(el => { const v = P[el.dataset.pup]; if (el.type === 'checkbox') el.checked = v; else el.value = el.type === 'range' ? String(Math.round(v * 100)) : v; });
+  document.querySelectorAll('[data-pup]').forEach(el => { const v = P[el.dataset.pup]; if (el.type === 'checkbox') el.checked = v; else el.value = el.type === 'range' ? String(Math.round(v * 100)) : el.type === 'number' ? String(Math.round(v * 10) / 10) : v; });
 }
-/* → what happened to the front picture's background ('cut' | 'alpha' | 'busy' | 'as-is'), or null without a usable picture */
+/* → what happened to the front picture's background ('cut' | 'alpha' | 'busy' | 'as-is' | 'clip'), or null without a usable picture */
 function buildPuppetArt() {
-  const P = J.cleanPuppet(S.project.puppet), card = f => (f ? J.makePuppetCard(f.img, f.w, f.h, P) : null), front = card(PUP.front);
+  const P = J.cleanPuppet(S.project.puppet);
+  const card = f => (!f ? null : f.clip ? J.makePuppetClip(f.clip, P) : f.cut && P.cut ? J.makePuppetCard(f.cut, f.cut.width, f.cut.height, P) : J.makePuppetCard(f.img, f.w, f.h, P));
+  const front = card(PUP.front);
   J.puppetArt = front ? { front, back: card(PUP.back) } : null;
   S.need = true;
   return front ? front.how : null;
 }
+/* progress of the cut-out (人の切り抜き); null hides it */
+function puppetBusy(k, text) {
+  document.querySelectorAll('.pup-busy').forEach(el => { el.hidden = k == null; if (k != null) { el.querySelector('i').style.width = Math.round(k * 100) + '%'; el.querySelector('span').textContent = text; } });
+}
+const matteFailed = e => (e && e.code === 'model' ? '切り抜きの準備ができませんでした。公開ページ（https で始まる URL）で開いているか、通信できるかを確かめてください' : null);
+/* the careful cut-out, when it is wanted and this device can do it; null: use the usual one */
+let pupFineOK = false;
+async function fineMatte() {
+  if (!pupFineOK || !J.cleanPuppet(S.project.puppet).fine) return null;
+  try { return await J.loadFineMatte(); } catch (e) { console.warn('fine matte', e); pupFineOK = false; showFine(); toast('「きれいに切り抜く」を使えなかったので、ふつうの切り抜きにします'); return null; }
+}
+const showFine = () => document.querySelectorAll('.pup-fine').forEach(el => { el.hidden = !pupFineOK; });
+/* a photo whose background is not plain: find the people in it. → true when it was cut out */
+async function cutPuppetPhoto(side, my) {
+  const f = PUP[side]; if (!f || !f.img || f.cut) return false;
+  puppetBusy(0.3, '人を切り抜いています…');
+  await new Promise(r => setTimeout(r, 30));               // let the bar paint: the model keeps the page busy
+  let why = '人が見つからなかったので、四角い紙のまま動かします', cut = null;
+  try {
+    const k = Math.min(1, 2000 / Math.max(f.w, f.h)), c = document.createElement('canvas'); c.width = Math.round(f.w * k); c.height = Math.round(f.h * k);
+    c.getContext('2d').drawImage(f.img, 0, 0, c.width, c.height);
+    const r = await J.cutPeople(c, null, await fineMatte()); cut = r && r.canvas;
+  } catch (e) { why = matteFailed(e) || '切り抜きに失敗したので、四角い紙のまま動かします'; }
+  if (my !== PUP.seq[side]) return false;
+  puppetBusy(null);
+  if (!cut) { toast(why); return false; }
+  f.cut = cut; buildPuppetArt();
+  return true;
+}
+const needsPeople = f => { if (!f || !f.img || f.cut || !J.cleanPuppet(S.project.puppet).cut) return false; const c = J.makePuppetCard(f.img, f.w, f.h, { cut: true, outline: false }); return !!c && c.how === 'busy'; };
+const keepPuppet = async (side, f) => J.savePuppetFile(side, f.file, f.clip ? { clip: await J.packClip(f.clip) } : f.cut ? { cut: await new Promise(r => f.cut.toBlob(r, 'image/png')) } : {});
+const isVideoFile = f => /^video\//i.test(f.type || '') || /\.(mp4|webm|mov|m4v)$/i.test(f.name || '');
+/* a video: only its people are used */
+/* what to cut out: press on it, see its shape, then say whether to follow it as a person (their skeleton) or as a shape (anything else).
+   Both are offered inside a person's frame: somebody in a costume has a skeleton too.
+   → { i, body, alone } or { i, point }, with not: [{ i, point }] = what must not come along; null for everybody, undefined when cancelled */
+async function chooseTarget(file, found) {
+  const V = await J.openVideo(file), W = V.cv.width, H = V.cv.height, dlg = document.createElement('dialog'); let at = found ? found.i : V.n >> 1, bodies = found ? found.bodies : [], turn = 0, answer;
+  dlg.className = 'terms pup-pick';
+  dlg.innerHTML = '<h2>切り抜くものを選んでください</h2><p>切り抜きたい人や物の上を押してください。選んだものだけを追いかけて切り抜きます。</p><div class="pup-who"></div><label class="pup-when"><span>場面を変える</span><input type="range" min="0" step="1"></label><p class="note pup-say" role="status"></p><div class="terms-foot"><button type="button" class="ghost" value="stop">やめる</button><span class="row"><button type="button" class="ghost" value="not" hidden>じゃまな物も選ぶ</button><button type="button" value="all">全員を切り抜く</button><button type="button" value="go" hidden>この形を切り抜く（動物・物）</button><button type="button" value="who" hidden>この人を切り抜く</button></span></div>';
+  const box = dlg.querySelector('.pup-who'), say = t => { dlg.querySelector('.pup-say').textContent = t; }, go = dlg.querySelector('[value=go]'), who = dlg.querySelector('[value=who]'), all = dlg.querySelector('[value=all]'), when = dlg.querySelector('input'), glow = document.createElement('canvas'); const off = dlg.querySelector('[value=not]'); let point = null, person = null, from = 0, not = null;          // not: null until 'something is in the way' was pressed
+  const end = v => { answer = v; dlg.close(); };
+  glow.width = W; glow.height = H; box.style.setProperty('--shape', W / H); box.append(V.cv, glow); when.max = V.n - 1; when.value = at;
+  const clear = () => { point = person = null; go.hidden = who.hidden = off.hidden = true; not = null; box.querySelectorAll('.on').forEach(el => el.classList.remove('on')); glow.getContext('2d').clearRect(0, 0, W, H); say(''); };
+  const reds = () => { const x = glow.getContext('2d'); x.clearRect(0, 0, W, H); for (const o of not) if (o.i === at) x.drawImage(o.glow, o.q.x, o.q.y, o.q.w, o.q.w); };
+  const frames = () => {
+    box.querySelectorAll('button').forEach(el => el.remove()); all.hidden = !found || !!not;
+    bodies.slice().sort((p, q) => p.c[0] - q.c[0]).forEach((b, k) => {
+      const x0 = J.clamp(b.box.x, 0, W), y0 = J.clamp(b.box.y, 0, H), x1 = J.clamp(b.box.x + b.box.w, 0, W), y1 = J.clamp(b.box.y + b.box.h, 0, H), el = document.createElement('button');
+      el.type = 'button'; el.innerHTML = `<b>${k + 1}</b>`; Object.assign(el.style, { left: x0 / W * 100 + '%', top: y0 / H * 100 + '%', width: (x1 - x0) / W * 100 + '%', height: (y1 - y0) / H * 100 + '%', zIndex: 1000 - Math.round((x1 - x0) * (y1 - y0) / (W * H) * 900) });      // a small one stays reachable in front of a big one
+      el.pick = b; box.appendChild(el);
+    });
+  };
+  try {
+    await V.show(at); frames();
+    const scene = async () => {                            // another moment of the video: who is there?
+      const my = ++turn; if (not) { glow.getContext('2d').clearRect(0, 0, W, H); say('除きたい物を押してください。場面を変えて選ぶこともできます'); } else clear(); bodies = []; frames(); at = +when.value; await V.show(at); if (my !== turn) return; if (not) reds();
+      try { const b = await J.findBodies(V.cv); if (my === turn) { bodies = b; frames(); } } catch (e) { console.warn('pose', e); }
+    };
+    let queue = Promise.resolve(); when.addEventListener('input', () => { queue = queue.then(() => +when.value === at ? null : scene()).catch(e => console.warn('scene', e)); });
+    box.addEventListener('click', async e => {
+      const el = e.target.closest('button'), r = box.getBoundingClientRect(), my = ++turn; let p = [(e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H];
+      if (not) {                                           // pressing a red one again takes it back
+        const k = not.findIndex(o => { if (o.i !== at) return false; const x = Math.floor((p[0] - o.q.x) / o.q.w * o.glow.width), y = Math.floor((p[1] - o.q.y) / o.q.w * o.glow.width); return x >= 0 && y >= 0 && x < o.glow.width && y < o.glow.width && o.glow.getContext('2d').getImageData(x, y, 1, 1).data[3] > 75; });
+        if (k >= 0) { not.splice(k, 1); reds(); say('赤い物を元に戻しました'); return; }
+      } else clear();
+      say('形を調べています…');
+      if (el && !not) { from = at; off.hidden = false; person = el.pick; el.classList.add('on'); who.hidden = false; if (!e.detail) p = person.c; }          // from the keyboard: the middle of the body
+      try {
+        const T = await J.makeThing(V.cv, p); if (my !== turn) return;
+        if (!T) { say('形を見つけられませんでした。別の場所を押してください'); return; }
+        const n = T.shape.n, c = document.createElement('canvas'); c.width = c.height = n; const x = c.getContext('2d'), d = x.createImageData(n, n);
+        for (let i = 0; i < n * n; i++) { d.data[i * 4] = 255; d.data[i * 4 + 1] = not ? 40 : 176; d.data[i * 4 + 3] = J.clamp(T.shape.m[i]) * 150; }
+        x.putImageData(d, 0, 0); glow.getContext('2d').drawImage(c, T.shape.q.x, T.shape.q.y, T.shape.q.w, T.shape.q.w); if (not) { not.push({ i: at, point: p, glow: c, q: T.shape.q }); say('赤い物は切り抜きに入りません。ほかにもあれば、続けて押してください。もう一度押すと戻せます'); return; }
+        say('違う形なら、別の場所を押してください'); point = p; from = at; go.hidden = off.hidden = false;
+      } catch (err) { console.warn('touch', err); if (my === turn) say('形を見つけられませんでした。別の場所を押してください'); }
+    });
+    off.addEventListener('click', () => { not = []; reds(); turn++; off.hidden = true; all.hidden = true; say('除きたい物を押してください。場面を変えて選ぶこともできます'); });
+    all.addEventListener('click', () => end(null)); who.addEventListener('click', () => { if (person) end({ i: from, body: person, alone: !!(found && found.alone), not: not || [] }); }); go.addEventListener('click', () => { if (point) end({ i: from, point, not: not || [] }); }); dlg.querySelector('[value=stop]').addEventListener('click', () => end(undefined));
+    document.body.appendChild(dlg); if (!dlg.showModal) return null;
+    await new Promise(done => { dlg.addEventListener('close', done); dlg.showModal(); });
+    return answer;
+  } finally { turn++; dlg.remove(); V.close(); }
+}
+async function loadPuppetVideo(f) {
+  const my = ++PUP.seq.front; pause();
+  try {
+    puppetBusy(0, '切り抜きの準備中…');
+    const stop = () => my !== PUP.seq.front;
+    await J.loadMatte(); if (stop()) return;
+    puppetBusy(0, '人を探しています…');
+    let found = null, target = null;
+    try { found = await J.findPeopleInVideo(f, { stop }); } catch (e) { if (stop()) return; if (e.code !== 'model') throw e; console.warn('pose', e); }          // without skeletons: everybody, as they are
+    if (stop()) return;
+    target = await chooseTarget(f, found);
+    if (stop()) return;
+    if (target === undefined) { PUP.seq.front++; puppetBusy(null); return; }
+    puppetBusy(0, '切り抜きの準備中…');
+    const R = target && target.point ? null : await fineMatte(); if (stop()) return;
+    const clip = await J.cutVideo(f, { R, target, small: S.mode === 'mobile', stop, onProgress: k => { if (my === PUP.seq.front) puppetBusy(k, k ? target && target.point ? `選んだものを切り抜いています… ${Math.round(k * 100)}%` : `人を切り抜いています… ${Math.round(k * 100)}%` : '切り抜きの準備中…'); } });
+    if (my !== PUP.seq.front) return;
+    puppetBusy(null);
+    if (!clip) { toast(target ? '選んだものを追いかけられませんでした。別の場面で選んでみてください' : 'この動画から人を見つけられませんでした'); return; }
+    PUP.front = { file: f, clip, name: f.name || '' }; S.project.puppet = J.cleanPuppet(Object.assign({}, S.project.puppet, { from: 0, to: 0 })); buildPuppetArt(); setPuppet('on', true);
+    const kept = await keepPuppet('front', PUP.front);
+    toast(!kept ? '紙人形に入れました（このブラウザには保存できないので、次に開いたときは選び直してください）' : target ? '動画から、選んだものだけを切り抜きました' : clip.trimmed ? `動画の最初の ${J.MATTE_SEC} 秒から、人だけを切り抜きました` : '動画から人だけを切り抜きました');
+  } catch (e) {
+    if (my !== PUP.seq.front) return;
+    console.warn('matte', e); puppetBusy(null); toast(matteFailed(e) || 'この動画は読み込めませんでした。MP4 で試してください');
+  }
+}
 function setPuppet(k, v) {
   S.project.puppet = J.cleanPuppet(Object.assign({}, S.project.puppet, { [k]: v }));
-  if (k === 'cut' || k === 'outline') buildPuppetArt();
+  if (['cut', 'outline', 'from', 'to'].includes(k)) buildPuppetArt();
+  if (k === 'cut' && v) for (const side of ['front', 'back']) if (needsPeople(PUP[side])) { const my = ++PUP.seq[side]; cutPuppetPhoto(side, my).then(ok => { if (ok) keepPuppet(side, PUP[side]); }); }
+  if (k === 'fine') {                                      // a photo is cut out again; a video would take too long to redo unasked
+    if (PUP.front && PUP.front.clip) toast('次に動画を選んだときから変わります');
+    for (const side of ['front', 'back']) if (PUP[side] && PUP[side].cut) { const my = ++PUP.seq[side], was = PUP[side].cut; PUP[side].cut = null; cutPuppetPhoto(side, my).then(ok => { if (ok) keepPuppet(side, PUP[side]); else if (PUP[side] && !PUP[side].cut) { PUP[side].cut = was; buildPuppetArt(); } }); }
+  }
   S.plan.puppet = S.project.puppet.on ? S.project.puppet : null;           // nothing else in the plan depends on it
   syncPuppet(); S.need = true; autosave();
 }
-async function loadPuppetFile(side, f, restored) {
+const openPicture = async blob => { const url = URL.createObjectURL(blob), img = new Image(); try { return await new Promise(r => { img.onload = () => r(img.naturalWidth > 0 ? img : null); img.onerror = () => r(null); img.src = url; }); } finally { URL.revokeObjectURL(url); } };
+async function loadPuppetFile(side, f) {
   if (!f || S.exporting) return;
-  const my = ++PUP.seq[side], url = URL.createObjectURL(f), img = new Image();
-  const ok = await new Promise(r => { img.onload = () => r(img.naturalWidth > 0); img.onerror = () => r(false); img.src = url; });
-  if (my !== PUP.seq[side]) { URL.revokeObjectURL(url); return; }
+  if (side === 'front' && isVideoFile(f)) return loadPuppetVideo(f);
+  const my = ++PUP.seq[side], img = await openPicture(f);
+  if (my !== PUP.seq[side]) return;
+  puppetBusy(null);
   const was = PUP[side];
-  if (ok) PUP[side] = { img, w: img.naturalWidth, h: img.naturalHeight, name: f.name || '' };
-  const how = ok ? buildPuppetArt() : null;
-  URL.revokeObjectURL(url);
-  if (!how || (side === 'back' && !J.puppetArt.back)) { PUP[side] = was; buildPuppetArt(); syncPuppet(); if (!restored) toast('この画像は読み込めませんでした。PNG か JPG で試してください'); return; }
-  if (restored) { syncPuppet(); return; }
+  if (img) PUP[side] = { file: f, img, w: img.naturalWidth, h: img.naturalHeight, name: f.name || '' };
+  const how = img ? buildPuppetArt() : null;
+  if (!how || (side === 'back' && !J.puppetArt.back)) { PUP[side] = was; buildPuppetArt(); syncPuppet(); toast('この画像は読み込めませんでした。PNG か JPG で試してください'); return; }
   setPuppet('on', true);
-  const kept = await J.savePuppetFile(side, f);
-  toast(how === 'busy' && side === 'front' ? '背景を消せなかったので、四角い紙のまま動かします' : kept ? '紙人形に画像を入れました' : '紙人形に画像を入れました（このブラウザには保存できないので、次に開いたときは選び直してください）');
+  const people = needsPeople(PUP[side]), cut = people && await cutPuppetPhoto(side, my);
+  if (my !== PUP.seq[side]) return;
+  const kept = await keepPuppet(side, PUP[side]);
+  if (!people || cut) toast(!kept ? '紙人形に入れました（このブラウザには保存できないので、次に開いたときは選び直してください）' : cut ? '写真から人だけを切り抜きました' : '紙人形に画像を入れました');
 }
 function clearPuppet(side) {
   for (const s of side === 'front' ? ['front', 'back'] : ['back']) { PUP.seq[s]++; PUP[s] = null; J.forgetPuppetFile(s); }
+  puppetBusy(null);
   buildPuppetArt(); syncPuppet();
 }
 /* the pictures used last time come back after a reload, like the song */
 async function restorePuppet() {
   if (!S.project.puppet || PUP.front) return;
-  for (const side of ['front', 'back']) { const f = await J.loadPuppetFile(side); if (f && !PUP[side]) await loadPuppetFile(side, f, true); }
+  for (const side of ['front', 'back']) {
+    const my = PUP.seq[side], rec = await J.loadPuppetFile(side); if (!rec) continue;
+    let f = null;
+    try {
+      if (rec.clip) f = { file: rec.file, clip: await J.unpackClip(rec.clip), name: rec.file.name };
+      else { const img = await openPicture(rec.file); if (img) f = { file: rec.file, img, w: img.naturalWidth, h: img.naturalHeight, name: rec.file.name, cut: rec.cut ? await createImageBitmap(rec.cut) : null }; }
+    } catch (e) { console.warn('puppet', e); }
+    if (f && my === PUP.seq[side] && !PUP[side]) { PUP[side] = f; buildPuppetArt(); syncPuppet(); }
+  }
 }
 function bindPuppet() {
   buildPuppetUI(); syncPuppet();
+  J.canCutFine().then(ok => { pupFineOK = ok; showFine(); });
   document.querySelectorAll('[data-pup-file]').forEach(el => el.addEventListener('change', () => { const f = el.files && el.files[0]; loadPuppetFile(el.dataset.pupFile, f); el.value = ''; }));
+  document.querySelectorAll('[data-pup-stop]').forEach(el => el.addEventListener('click', () => { PUP.seq.front++; PUP.seq.back++; puppetBusy(null); toast('切り抜きを中止しました'); }));
   document.querySelectorAll('[data-pup-clear]').forEach(el => el.addEventListener('click', () => { if (!S.exporting) clearPuppet(el.dataset.pupClear); }));
-  document.querySelectorAll('[data-pup]').forEach(el => el.addEventListener(el.type === 'range' ? 'input' : 'change', () => setPuppet(el.dataset.pup, el.type === 'checkbox' ? el.checked : el.type === 'range' ? +el.value / 100 : el.value)));
+  document.querySelectorAll('[data-pup]').forEach(el => el.addEventListener(el.type === 'range' ? 'input' : 'change', () => setPuppet(el.dataset.pup, el.type === 'checkbox' ? el.checked : el.type === 'range' ? +el.value / 100 : el.type === 'number' ? parseFloat(el.value) || 0 : el.value)));
 }
 
 /* ---------------- 自分の動画・写真を使う: the user's clips under, inside and between the words (src/09d_footage.js) ---------------- */
