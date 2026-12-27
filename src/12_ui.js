@@ -421,17 +421,18 @@ const isVideoFile = f => /^video\//i.test(f.type || '') || /\.(mp4|webm|mov|m4v)
 /* a video: only its people are used */
 /* what to cut out: press on it, see its shape, then say whether to follow it as a person (their skeleton) or as a shape (anything else).
    Both are offered inside a person's frame: somebody in a costume has a skeleton too.
-   → { i, body, alone } or { i, point }, null for everybody, undefined when cancelled */
+   → { i, body, alone } or { i, point }, with not: [{ i, point }] = what must not come along; null for everybody, undefined when cancelled */
 async function chooseTarget(file, found) {
   const V = await J.openVideo(file), W = V.cv.width, H = V.cv.height, dlg = document.createElement('dialog'); let at = found ? found.i : V.n >> 1, bodies = found ? found.bodies : [], turn = 0, answer;
   dlg.className = 'terms pup-pick';
-  dlg.innerHTML = '<h2>切り抜くものを選んでください</h2><p>切り抜きたい人や物の上を押してください。選んだものだけを追いかけて切り抜きます。</p><div class="pup-who"></div><label class="pup-when"><span>場面を変える</span><input type="range" min="0" step="1"></label><p class="note pup-say" role="status"></p><div class="terms-foot"><button type="button" class="ghost" value="stop">やめる</button><span class="row"><button type="button" value="all">全員を切り抜く</button><button type="button" value="go" hidden>この形を切り抜く（動物・物）</button><button type="button" value="who" hidden>この人を切り抜く</button></span></div>';
-  const box = dlg.querySelector('.pup-who'), say = t => { dlg.querySelector('.pup-say').textContent = t; }, go = dlg.querySelector('[value=go]'), who = dlg.querySelector('[value=who]'), all = dlg.querySelector('[value=all]'), when = dlg.querySelector('input'), glow = document.createElement('canvas'); let point = null, person = null;
+  dlg.innerHTML = '<h2>切り抜くものを選んでください</h2><p>切り抜きたい人や物の上を押してください。選んだものだけを追いかけて切り抜きます。</p><div class="pup-who"></div><label class="pup-when"><span>場面を変える</span><input type="range" min="0" step="1"></label><p class="note pup-say" role="status"></p><div class="terms-foot"><button type="button" class="ghost" value="stop">やめる</button><span class="row"><button type="button" class="ghost" value="not" hidden>じゃまな物も選ぶ</button><button type="button" value="all">全員を切り抜く</button><button type="button" value="go" hidden>この形を切り抜く（動物・物）</button><button type="button" value="who" hidden>この人を切り抜く</button></span></div>';
+  const box = dlg.querySelector('.pup-who'), say = t => { dlg.querySelector('.pup-say').textContent = t; }, go = dlg.querySelector('[value=go]'), who = dlg.querySelector('[value=who]'), all = dlg.querySelector('[value=all]'), when = dlg.querySelector('input'), glow = document.createElement('canvas'); const off = dlg.querySelector('[value=not]'); let point = null, person = null, from = 0, not = null;          // not: null until 'something is in the way' was pressed
   const end = v => { answer = v; dlg.close(); };
   glow.width = W; glow.height = H; box.style.setProperty('--shape', W / H); box.append(V.cv, glow); when.max = V.n - 1; when.value = at;
-  const clear = () => { point = person = null; go.hidden = who.hidden = true; box.querySelectorAll('.on').forEach(el => el.classList.remove('on')); glow.getContext('2d').clearRect(0, 0, W, H); say(''); };
+  const clear = () => { point = person = null; go.hidden = who.hidden = off.hidden = true; not = null; box.querySelectorAll('.on').forEach(el => el.classList.remove('on')); glow.getContext('2d').clearRect(0, 0, W, H); say(''); };
+  const reds = () => { const x = glow.getContext('2d'); x.clearRect(0, 0, W, H); for (const o of not) if (o.i === at) x.drawImage(o.glow, o.q.x, o.q.y, o.q.w, o.q.w); };
   const frames = () => {
-    box.querySelectorAll('button').forEach(el => el.remove()); all.hidden = !found;
+    box.querySelectorAll('button').forEach(el => el.remove()); all.hidden = !found || !!not;
     bodies.slice().sort((p, q) => p.c[0] - q.c[0]).forEach((b, k) => {
       const x0 = J.clamp(b.box.x, 0, W), y0 = J.clamp(b.box.y, 0, H), x1 = J.clamp(b.box.x + b.box.w, 0, W), y1 = J.clamp(b.box.y + b.box.h, 0, H), el = document.createElement('button');
       el.type = 'button'; el.innerHTML = `<b>${k + 1}</b>`; Object.assign(el.style, { left: x0 / W * 100 + '%', top: y0 / H * 100 + '%', width: (x1 - x0) / W * 100 + '%', height: (y1 - y0) / H * 100 + '%', zIndex: 1000 - Math.round((x1 - x0) * (y1 - y0) / (W * H) * 900) });      // a small one stays reachable in front of a big one
@@ -441,23 +442,29 @@ async function chooseTarget(file, found) {
   try {
     await V.show(at); frames();
     const scene = async () => {                            // another moment of the video: who is there?
-      const my = ++turn; clear(); bodies = []; frames(); at = +when.value; await V.show(at); if (my !== turn) return;
+      const my = ++turn; if (not) { glow.getContext('2d').clearRect(0, 0, W, H); say('除きたい物を押してください。場面を変えて選ぶこともできます'); } else clear(); bodies = []; frames(); at = +when.value; await V.show(at); if (my !== turn) return; if (not) reds();
       try { const b = await J.findBodies(V.cv); if (my === turn) { bodies = b; frames(); } } catch (e) { console.warn('pose', e); }
     };
     let queue = Promise.resolve(); when.addEventListener('input', () => { queue = queue.then(() => +when.value === at ? null : scene()).catch(e => console.warn('scene', e)); });
     box.addEventListener('click', async e => {
       const el = e.target.closest('button'), r = box.getBoundingClientRect(), my = ++turn; let p = [(e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H];
-      clear(); say('形を調べています…');
-      if (el) { person = el.pick; el.classList.add('on'); who.hidden = false; if (!e.detail) p = person.c; }          // from the keyboard: the middle of the body
+      if (not) {                                           // pressing a red one again takes it back
+        const k = not.findIndex(o => { if (o.i !== at) return false; const x = Math.floor((p[0] - o.q.x) / o.q.w * o.glow.width), y = Math.floor((p[1] - o.q.y) / o.q.w * o.glow.width); return x >= 0 && y >= 0 && x < o.glow.width && y < o.glow.width && o.glow.getContext('2d').getImageData(x, y, 1, 1).data[3] > 75; });
+        if (k >= 0) { not.splice(k, 1); reds(); say('赤い物を元に戻しました'); return; }
+      } else clear();
+      say('形を調べています…');
+      if (el && !not) { from = at; off.hidden = false; person = el.pick; el.classList.add('on'); who.hidden = false; if (!e.detail) p = person.c; }          // from the keyboard: the middle of the body
       try {
         const T = await J.makeThing(V.cv, p); if (my !== turn) return;
         if (!T) { say('形を見つけられませんでした。別の場所を押してください'); return; }
         const n = T.shape.n, c = document.createElement('canvas'); c.width = c.height = n; const x = c.getContext('2d'), d = x.createImageData(n, n);
-        for (let i = 0; i < n * n; i++) { d.data[i * 4] = 255; d.data[i * 4 + 1] = 176; d.data[i * 4 + 3] = J.clamp(T.shape.m[i]) * 150; }
-        x.putImageData(d, 0, 0); glow.getContext('2d').drawImage(c, T.shape.q.x, T.shape.q.y, T.shape.q.w, T.shape.q.w); say('違う形なら、別の場所を押してください'); point = p; go.hidden = false;
+        for (let i = 0; i < n * n; i++) { d.data[i * 4] = 255; d.data[i * 4 + 1] = not ? 40 : 176; d.data[i * 4 + 3] = J.clamp(T.shape.m[i]) * 150; }
+        x.putImageData(d, 0, 0); glow.getContext('2d').drawImage(c, T.shape.q.x, T.shape.q.y, T.shape.q.w, T.shape.q.w); if (not) { not.push({ i: at, point: p, glow: c, q: T.shape.q }); say('赤い物は切り抜きに入りません。ほかにもあれば、続けて押してください。もう一度押すと戻せます'); return; }
+        say('違う形なら、別の場所を押してください'); point = p; from = at; go.hidden = off.hidden = false;
       } catch (err) { console.warn('touch', err); if (my === turn) say('形を見つけられませんでした。別の場所を押してください'); }
     });
-    all.addEventListener('click', () => end(null)); who.addEventListener('click', () => { if (person) end({ i: at, body: person, alone: !!(found && found.alone) }); }); go.addEventListener('click', () => { if (point) end({ i: at, point }); }); dlg.querySelector('[value=stop]').addEventListener('click', () => end(undefined));
+    off.addEventListener('click', () => { not = []; reds(); turn++; off.hidden = true; all.hidden = true; say('除きたい物を押してください。場面を変えて選ぶこともできます'); });
+    all.addEventListener('click', () => end(null)); who.addEventListener('click', () => { if (person) end({ i: from, body: person, alone: !!(found && found.alone), not: not || [] }); }); go.addEventListener('click', () => { if (point) end({ i: from, point, not: not || [] }); }); dlg.querySelector('[value=stop]').addEventListener('click', () => end(undefined));
     document.body.appendChild(dlg); if (!dlg.showModal) return null;
     await new Promise(done => { dlg.addEventListener('close', done); dlg.showModal(); });
     return answer;

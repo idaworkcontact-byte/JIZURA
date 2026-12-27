@@ -238,19 +238,36 @@ J.cutVideo = async (file, { onProgress = () => {}, stop = () => false, small = f
         const w = r.canvas.width, h = r.canvas.height, s = Math.min(1, Math.sqrt(most / (w * h))), c = mk(w * s, h * s), cx = c.getContext('2d'); cx.imageSmoothingQuality = 'high'; cx.drawImage(r.canvas, 0, 0, c.width, c.height);
         raw[i] = { img: c, x: r.x, y: r.y, w, h, cx: r.cx };
       }
-      onProgress(++done / n); return new Promise(r2 => setTimeout(r2, 0));
+      onProgress(++done / all); return new Promise(r2 => setTimeout(r2, 0));
     };
+    // things that must not come along are followed first; then every drawing knows where they are
+    const not = target && target.not || [], all = n * (1 + not.length), held = not.map(() => new Array(n).fill(null)), E = 256;
+    for (const [j, t] of not.entries()) for (const [from, by] of [[t.i, 1], [t.i - 1, -1]]) {
+      await J.loadTouch(); await V.show(t.i); const thing = await J.makeThing(cv, t.point); if (!thing) break;
+      for (let i = from; i >= 0 && i < n; i += by) {
+        await V.show(i); halt(); const a = await thing.next(cv);
+        if (a) { const o = new Uint8ClampedArray(E * E), k = a.n / E; for (let y = 0; y < E; y++) for (let x = 0; x < E; x++) o[y * E + x] = a.m[Math.floor(y * k) * a.n + Math.floor(x * k)] * 255; held[j][i] = { o, q: a.q }; }
+        onProgress(++done / all); await new Promise(r => setTimeout(r, 0));
+      }
+    }
+    const offAt = i => {
+      let c = null;
+      for (const h of held) if (h[i]) { if (!c) c = mk(cv.width, cv.height); const t = mk(E, E), x = t.getContext('2d'), d = x.createImageData(E, E); for (let k = 0; k < E * E; k++) d.data[k * 4 + 3] = h[i].o[k]; x.putImageData(d, 0, 0); const y = c.getContext('2d'); y.imageSmoothingQuality = 'high'; y.drawImage(t, h[i].q.x, h[i].q.y, h[i].q.w, h[i].q.w); }
+      return c;
+    };
+    const without = (r, off) => { if (r && off) { const x = r.canvas.getContext('2d'); x.globalCompositeOperation = 'destination-out'; x.drawImage(off, -r.x, -r.y); x.globalCompositeOperation = 'source-over'; } return r; };
     if (target && target.point) {                          // a thing: from the drawing where it was tapped to the end, then back to the start
       for (const [from, by] of [[target.i, 1], [target.i - 1, -1]]) {
         await V.show(target.i); const thing = await J.makeThing(cv, target.point); if (!thing) return null;
         for (let i = from; i >= 0 && i < n; i += by) {
-          await V.show(i); halt(); const t = await thing.next(cv); let r = null;
+          await V.show(i); halt(); const off = offAt(i), t = await thing.next(cv, off); let r = null;
           if (t) {
             const body = J.keepBodies(t.m, t.n, t.n, 0.35), x0 = Math.max(0, Math.floor(t.q.x)), y0 = Math.max(0, Math.floor(t.q.y)), x1 = Math.min(cv.width, Math.ceil(t.q.x + t.q.w)), y1 = Math.min(cv.height, Math.ceil(t.q.y + t.q.w));
             if (body && x1 > x0 && y1 > y0) {              // only the part of the square that lies in the picture
               const k = t.n / t.q.w, w = Math.max(2, Math.round((x1 - x0) * k)), h = Math.max(2, Math.round((y1 - y0) * k)), ox = Math.max(0, Math.round((x0 - t.q.x) * k)), oy = Math.max(0, Math.round((y0 - t.q.y) * k)), m = new Float32Array(w * h);
               for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) m[y * w + x] = t.m[Math.min(t.n - 1, y + oy) * t.n + Math.min(t.n - 1, x + ox)];
               r = lift(cv, m, w, h, x0, y0, x1 - x0, y1 - y0, { x0: 0, y0: 0, x1: w - 1, y1: h - 1 }, false);
+              without(r, off);
             }
           }
           await cut(i, r);
@@ -269,7 +286,7 @@ J.cutVideo = async (file, { onProgress = () => {}, stop = () => false, small = f
           if (T.me && room) T.room = room(cv);
           if (T.me) r = await J.cutPeople(cv, null, R, T);
           else if (target.alone && !T.others.length) r = await J.cutPeople(cv, last, R);          // too close to the camera for a skeleton
-          last = r && r.body; await cut(i, r);
+          last = r && r.body; await cut(i, without(r, offAt(i)));
         }
       }
     } else {
